@@ -180,12 +180,17 @@ export const getEnquiries = async (req, res, next) => {
       }
     }
 
+    if (req.query.invoiceGenerated !== undefined) {
+      query.invoiceGenerated = req.query.invoiceGenerated === 'true';
+    }
+
     if (search) {
       query.$or = [
         { name: { $regex: search, $options: 'i' } },
         { email: { $regex: search, $options: 'i' } },
         { subject: { $regex: search, $options: 'i' } },
         { quotationNumber: { $regex: search, $options: 'i' } },
+        { invoiceNumber: { $regex: search, $options: 'i' } },
         { partNumber: { $regex: search, $options: 'i' } },
         { companyName: { $regex: search, $options: 'i' } },
       ];
