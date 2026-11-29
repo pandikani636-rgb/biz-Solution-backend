@@ -306,6 +306,14 @@ export const createPurchaseInvoice = async (req, res, next) => {
       payments,
       notes,
       receivedBy,
+      buyerAccountDetails: req.body.buyerAccountDetails || {
+        accountHolderName: 'Balumuni and Associates (Karthick Kumar K)',
+        bankName: 'State Bank of India',
+        accountNumber: '38927163829',
+        ifscCode: 'SBIN0000924',
+        branch: 'Srivilliputtur Main',
+        upiId: 'balumuni@oksbi',
+      },
     });
 
     // Update supplier statistics
@@ -379,6 +387,12 @@ export const updatePurchaseInvoice = async (req, res, next) => {
     if (dueDate) existing.dueDate = new Date(dueDate);
     if (purchaseDate) existing.purchaseDate = new Date(purchaseDate);
     if (notes !== undefined) existing.notes = notes;
+    if (req.body.buyerAccountDetails) {
+      existing.buyerAccountDetails = {
+        ...existing.buyerAccountDetails,
+        ...req.body.buyerAccountDetails,
+      };
+    }
 
     await existing.save();
     await recalculateSupplierTotals(existing.supplier);
@@ -432,6 +446,8 @@ export const recordPurchasePayment = async (req, res, next) => {
       paymentDate: new Date(),
       method,
       reference,
+      payerAccount: req.body.payerAccount || '',
+      payeeAccount: req.body.payeeAccount || '',
       notes,
       recordedBy: 'Karthick Kumar K',
     });

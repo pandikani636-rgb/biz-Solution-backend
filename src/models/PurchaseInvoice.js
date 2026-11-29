@@ -69,6 +69,16 @@ const paymentRecordSchema = new mongoose.Schema({
     default: '',
     trim: true,
   },
+  payerAccount: {
+    type: String,
+    default: '',
+    trim: true,
+  },
+  payeeAccount: {
+    type: String,
+    default: '',
+    trim: true,
+  },
   notes: {
     type: String,
     default: '',
@@ -172,6 +182,14 @@ const purchaseInvoiceSchema = new mongoose.Schema(
     receivedBy: {
       type: String,
       default: 'Karthick Kumar K',
+    },
+    buyerAccountDetails: {
+      accountHolderName: { type: String, default: 'Balumuni and Associates (Karthick Kumar K)', trim: true },
+      bankName: { type: String, default: 'State Bank of India', trim: true },
+      accountNumber: { type: String, default: '38927163829', trim: true },
+      ifscCode: { type: String, default: 'SBIN0000924', trim: true },
+      branch: { type: String, default: 'Srivilliputtur Main', trim: true },
+      upiId: { type: String, default: 'balumuni@oksbi', trim: true },
     },
   },
   {
