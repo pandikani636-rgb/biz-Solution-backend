@@ -5,6 +5,7 @@ import { Service } from '../models/Service.js';
 import { ServiceCategory } from '../models/ServiceCategory.js';
 import { processUploadedFile } from '../middleware/upload.js';
 import { notifyAdmins } from '../services/notificationService.js';
+import { parseAnyPdfCatalog } from '../services/catalogParserService.js';
 
 // Global polyfills for pdf-parse / pdfjs-dist in Node.js
 if (!globalThis.DOMMatrix) {
@@ -579,369 +580,9 @@ const DEFAULT_BEARING_PULLEY_CATALOG = [
   },
 ];
 
-// Main PDF Parsing & Categorization Function
+// Main PDF Parsing & Categorization Function - delegates to high-precision catalog parser
 export const parsePdfCatalogText = async (filePath, originalName, directText = '', customDiscount = null, customBrand = null) => {
-  let rawText = directText || '';
-  let documentTitle = (originalName || 'Industrial Catalog').replace(/\.pdf$/i, '');
-  let detectedBrand = 'General';
-
-  if (!rawText && filePath && fs.existsSync(filePath)) {
-    try {
-      const dataBuffer = fs.readFileSync(filePath);
-      const { PDFParse } = await import('pdf-parse');
-      const parser = new PDFParse({ data: dataBuffer });
-      const info = await parser.getInfo();
-      const textResult = await parser.getText();
-      rawText = textResult.text || '';
-      await parser.destroy();
-
-      if (info.info?.Title) {
-        documentTitle = info.info.Title;
-      }
-    } catch (err) {
-      console.warn('[PDF Parse Error] Failed extracting text with PDFParse:', err.message);
-    }
-  }
-
-  // Brand Detection
-  const upperText = (rawText || '').toUpperCase();
-  const upperName = (originalName || '').toUpperCase();
-  if (customBrand && customBrand.trim()) {
-    detectedBrand = customBrand.trim();
-  } else if (upperText.includes('PIX TRANSMISSIONS') || upperText.includes('PIX-INDUSTRIAL') || upperName.includes('PIX')) {
-    detectedBrand = 'PIX';
-    if (!documentTitle || documentTitle === originalName) {
-      documentTitle = 'PIX Industrial Belts Price List';
-    }
-  } else if (upperText.includes('TIMKEN') || upperName.includes('TIMKEN')) {
-    detectedBrand = 'Timken';
-    if (!documentTitle || documentTitle === originalName) {
-      documentTitle = 'TIMKEN India Master Bearing Price List';
-    }
-  } else if (upperText.includes('SKF') || upperName.includes('SKF')) {
-    detectedBrand = 'SKF';
-    if (!documentTitle || documentTitle === originalName) {
-      documentTitle = 'SKF Industrial Bearings Price List';
-    }
-  } else if (upperText.includes('NBC') || upperName.includes('NBC')) {
-    detectedBrand = 'NBC';
-    if (!documentTitle || documentTitle === originalName) {
-      documentTitle = 'NBC Bearings Price List';
-    }
-  } else if (upperText.includes('FAG') || upperName.includes('FAG')) {
-    detectedBrand = 'FAG';
-  } else if (upperText.includes('FENNER') || upperName.includes('FENNER') || upperText.includes('JK FENNER') || upperName.includes('JK FENNER')) {
-    detectedBrand = 'JK Fenner';
-  } else if (upperText.includes('DIAMOND') || upperName.includes('DIAMOND')) {
-    detectedBrand = 'Diamond';
-  } else if (upperText.includes('NTN') || upperName.includes('NTN')) {
-    detectedBrand = 'NTN';
-  } else if (upperText.includes('SIEMENS') || upperName.includes('SIEMENS')) {
-    detectedBrand = 'Siemens';
-  } else if (upperText.includes('ABB') || upperName.includes('ABB')) {
-    detectedBrand = 'ABB';
-  } else if (upperText.includes('CROMPTON') || upperName.includes('CROMPTON')) {
-    detectedBrand = 'Crompton';
-  } else if (upperText.includes('BHARAT') || upperText.includes('BIJLEE') || upperName.includes('BHARAT')) {
-    detectedBrand = 'Bharat Bijlee';
-  } else if (upperText.includes('SHANTHI') || upperName.includes('SHANTHI')) {
-    detectedBrand = 'Shanthi Gears';
-  } else if (upperText.includes('VIGNESH') || upperName.includes('VIGNESH')) {
-    detectedBrand = 'Vignesh Gears';
-  } else if (upperText.includes('HCH') || upperName.includes('HCH')) {
-    detectedBrand = 'HCH';
-  }
-
-  // If text contains belt price list items (e.g. A 18 230.00, SPC 2360 2225.00, etc.)
-  const isBeltCatalog =
-    detectedBrand === 'PIX' ||
-    upperText.includes('V-BELT') ||
-    upperText.includes('WEDGE BELT') ||
-    upperText.includes('PIX TRANSMISSIONS') ||
-    upperName.includes('BELT');
-
-  const isPulleyCatalog =
-    upperText.includes('PULLEY') ||
-    upperName.includes('PULLEY') ||
-    upperText.includes('TAPER BUSH') ||
-    upperName.includes('BUSH');
-
-  // B2B Discount Percentage: Belt 48%, Pulley 25%, Bearing 48%, SKF 10%
-  const defaultForBrandOrCat = detectedBrand === 'SKF'
-    ? 10
-    : isPulleyCatalog
-    ? 25
-    : (isBeltCatalog || detectedBrand === 'PIX')
-    ? 48
-    : 48;
-
-  const standardDiscount = (customDiscount !== null && customDiscount !== undefined && !isNaN(Number(customDiscount)))
-    ? Number(customDiscount)
-    : defaultForBrandOrCat;
-
-  let parsedCategories = [];
-
-  if (isBeltCatalog && rawText.length > 100) {
-    // 1. Extract all tokenized part and price items using regex
-    // Pattern: Part code followed by decimal price e.g. "A 18 230.00", "MF3 SPC 2000 2158.00", "8V 1900 3100.00"
-    const itemRegex = /\b([A-Z0-9]+(?:\s+[A-Z0-9\/-]+)*?)\s+(\d+(?:\.\d{2}))\b/g;
-    const extractedItems = [];
-    let match;
-
-    while ((match = itemRegex.exec(rawText)) !== null) {
-      const part = match[1].trim();
-      const price = parseFloat(match[2]);
-
-      // Filter out PDF header/footer metadata matches
-      const isNoise =
-        part.startsWith('Ref') ||
-        part.startsWith('Tel') ||
-        part.includes('April') ||
-        part.includes('HSN') ||
-        part.startsWith('No') ||
-        part.startsWith('MOQ') ||
-        part.startsWith('W.e.f') ||
-        part.startsWith('GST') ||
-        part.includes('LIMITED') ||
-        part.includes('ROAD') ||
-        part.includes('NAGPUR') ||
-        part.length > 30;
-
-      if (!isNoise && price > 0) {
-        extractedItems.push({ part, price });
-      }
-    }
-
-    console.log(`[PDF Catalog] Extracted ${extractedItems.length} raw products from ${originalName}`);
-
-    // 2. Fetch or prepare genuine internet images for each subcategory
-    for (const catDef of PIX_BELT_TAXONOMY) {
-      const subcategoriesWithProducts = [];
-
-      for (const subDef of catDef.subcategories) {
-        // Fetch genuine internet image for this exact product line
-        const internetImage = await fetchInternetProductImage(subDef.searchQuery, subDef.fallbackKey);
-
-        const matchingProducts = [];
-
-        for (const item of extractedItems) {
-          const matchResult = item.part.match(subDef.prefixRegex);
-          if (matchResult) {
-            let size = matchResult[1];
-            let prefix = '';
-            if (matchResult[2]) {
-              // 2 capture groups: e.g. group 1 is prefix/type (XPZ/SPC), group 2 is size/pitch (1700)
-              prefix = matchResult[1];
-              size = matchResult[2];
-            }
-            const productName = subDef.formatName(size, prefix);
-            const mrp = item.price;
-            const discountPercentage = standardDiscount;
-            const wholesalePrice = Math.round(mrp * (1 - discountPercentage / 100));
-
-            matchingProducts.push({
-              partNumber: item.part,
-              name: productName,
-              brand: detectedBrand,
-              section: 'Industrial Belt',
-              categoryName: catDef.categoryName,
-              subcategoryName: subDef.subName,
-              description: subDef.subDescription,
-              image: internetImage,
-              mrp,
-              discountPercentage,
-              wholesalePrice,
-              specifications: subDef.spec,
-              inStock: true,
-            });
-          }
-        }
-
-        if (matchingProducts.length > 0) {
-          subcategoriesWithProducts.push({
-            name: subDef.subName,
-            description: subDef.subDescription,
-            image: internetImage,
-            products: matchingProducts,
-          });
-        }
-      }
-
-      if (subcategoriesWithProducts.length > 0) {
-        const catImage = subcategoriesWithProducts[0].image || verifiedIndustrialImages[catDef.categoryFallbackKey];
-        parsedCategories.push({
-          name: catDef.categoryName,
-          description: catDef.categoryDescription,
-          image: catImage,
-          subcategories: subcategoriesWithProducts,
-        });
-      }
-    }
-  }
-
-  // If general industrial catalog or no belt match found, parse generic tabular rows or bearing components
-  if (parsedCategories.length === 0 && rawText.length > 50) {
-    const lines = rawText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-    const genericProducts = [];
-
-    // Strategy A: Regex match part and decimal price across text e.g. "6205-2RS 1450.00", "LM11949/10 2340.00", "SET4 1850.00"
-    const itemRegex = /\b([A-Z0-9]+(?:[\/\.\-][A-Z0-9]+)*(?:\s+[A-Z0-9]+)?)\s+(?:INR|Rs\.?|₹)?\s*(\d{2,}(?:\.\d{2})?)\b/gi;
-    let match;
-    const seenParts = new Set();
-
-    while ((match = itemRegex.exec(rawText)) !== null) {
-      const part = match[1].trim();
-      const price = parseFloat(match[2]);
-
-      const isNoise =
-        part.startsWith('Ref') ||
-        part.startsWith('Tel') ||
-        part.includes('April') ||
-        part.includes('HSN') ||
-        part.startsWith('No') ||
-        part.startsWith('MOQ') ||
-        part.startsWith('W.e.f') ||
-        part.startsWith('GST') ||
-        part.includes('LIMITED') ||
-        part.includes('ROAD') ||
-        part.length < 2 ||
-        part.length > 28;
-
-      if (!isNoise && price > 0 && !seenParts.has(part)) {
-        seenParts.add(part);
-        const mrp = price;
-        const wholesalePrice = Math.round(mrp * (1 - standardDiscount / 100));
-
-        // Subcategory grouping
-        let subcat = 'Precision Bearing Components';
-        let section = 'Industrial Component';
-        let prodImage = verifiedIndustrialImages['bearing-timken'] || verifiedIndustrialImages['bearing-deep-groove'];
-
-        const upperPart = part.toUpperCase();
-        if (upperPart.startsWith('LM') || upperPart.startsWith('HM') || upperPart.startsWith('SET') || /^(30|31|32|33)\d{3}/.test(upperPart)) {
-          subcat = 'Tapered Roller Bearings (Cone & Cup)';
-          section = 'Tapered Roller Bearing';
-          prodImage = verifiedIndustrialImages['bearing-timken'] || verifiedIndustrialImages['bearing-heavy'];
-        } else if (/^(60|62|63|64|160|618|619)\d{2}/.test(upperPart)) {
-          subcat = 'Deep Groove Ball Bearings';
-          section = 'Deep Groove Ball Bearing';
-          prodImage = verifiedIndustrialImages['bearing-deep-groove'];
-        } else if (/^(22|23|24|NU|NJ|NUP)\d{2,3}/.test(upperPart)) {
-          subcat = 'Spherical & Cylindrical Roller Bearings';
-          section = 'Roller Bearing';
-          prodImage = verifiedIndustrialImages['bearing-heavy'];
-        } else if (/^(UC|UCP|UCF|UCT)/.test(upperPart)) {
-          subcat = 'Pillow Block & Housed Units';
-          section = 'Housed Bearing Unit';
-          prodImage = verifiedIndustrialImages['bearing-angular'] || verifiedIndustrialImages['bearing-timken'];
-        }
-
-        genericProducts.push({
-          partNumber: part,
-          name: `${detectedBrand} ${part} ${section}`,
-          brand: detectedBrand,
-          section,
-          categoryName: detectedBrand === 'Timken' ? 'Timken Industrial Bearings & Assemblies' : 'Extracted Industrial Components',
-          subcategoryName: subcat,
-          description: `Authentic ${detectedBrand} component extracted from official catalog ${originalName}`,
-          image: prodImage,
-          mrp,
-          discountPercentage: standardDiscount,
-          wholesalePrice,
-          specifications: `Technical Part Code: ${part}`,
-          inStock: true,
-        });
-      }
-    }
-
-    // Strategy B: Fallback line token split if regex found fewer than 5 items
-    if (genericProducts.length < 5) {
-      lines.forEach((line) => {
-        const tokens = line.split(/\s{2,}|\t|,/);
-        if (tokens.length >= 2) {
-          const potentialPart = tokens[0].trim();
-          const priceCandidate = parseFloat(tokens[tokens.length - 1]);
-          if (potentialPart.length >= 2 && potentialPart.length <= 25 && !isNaN(priceCandidate) && priceCandidate > 0 && !seenParts.has(potentialPart)) {
-            seenParts.add(potentialPart);
-            const mrp = priceCandidate;
-            const wholesalePrice = Math.round(mrp * (1 - standardDiscount / 100));
-            genericProducts.push({
-              partNumber: potentialPart,
-              name: `${detectedBrand} ${tokens[1] || potentialPart} Industrial Component`,
-              brand: detectedBrand,
-              section: line.toLowerCase().includes('bearing') ? 'Ball Bearing' : 'Industrial Part',
-              categoryName: detectedBrand === 'Timken' ? 'Timken Industrial Bearings & Assemblies' : 'Extracted Industrial Components',
-              subcategoryName: 'Standard Stock Components',
-              description: `Extracted from PDF ${originalName}`,
-              image: verifiedIndustrialImages['bearing-timken'] || verifiedIndustrialImages['bearing-deep-groove'],
-              mrp,
-              discountPercentage: standardDiscount,
-              wholesalePrice,
-              specifications: `Technical Part ${potentialPart}`,
-              inStock: true,
-            });
-          }
-        }
-      });
-    }
-
-    if (genericProducts.length > 0) {
-      // Group products by subcategory
-      const subcatMap = new Map();
-      genericProducts.forEach((p) => {
-        const sName = p.subcategoryName || 'Standard Stock Components';
-        if (!subcatMap.has(sName)) {
-          subcatMap.set(sName, []);
-        }
-        subcatMap.get(sName).push(p);
-      });
-
-      const subcategoriesList = [];
-      subcatMap.forEach((prods, sName) => {
-        subcategoriesList.push({
-          name: sName,
-          description: `${detectedBrand} genuine parts with verified B2B pricing`,
-          image: prods[0]?.image || verifiedIndustrialImages['bearing-timken'],
-          products: prods,
-        });
-      });
-
-      const mainCatName = detectedBrand === 'Timken'
-        ? 'Timken Industrial Bearings & Assemblies'
-        : (detectedBrand === 'NBC'
-          ? 'NBC Industrial Bearings & Components'
-          : (detectedBrand !== 'General' ? `${detectedBrand} Industrial Components` : 'Extracted Industrial Components'));
-
-      parsedCategories.push({
-        name: mainCatName,
-        description: `Verified ${detectedBrand} components extracted from ${originalName}`,
-        image: subcategoriesList[0]?.image || (detectedBrand === 'NBC' ? verifiedIndustrialImages['bearing-deep-groove'] : verifiedIndustrialImages['bearing-timken']),
-        subcategories: subcategoriesList,
-      });
-    }
-  }
-
-  // If still empty (e.g. image-only PDF), use rich default bearing & pulley catalog
-  if (parsedCategories.length === 0) {
-    parsedCategories = JSON.parse(JSON.stringify(DEFAULT_BEARING_PULLEY_CATALOG));
-  }
-
-  // Calculate totals
-  let totalProducts = 0;
-  parsedCategories.forEach((cat) => {
-    cat.subcategories.forEach((sub) => {
-      totalProducts += sub.products.length;
-    });
-  });
-
-  return {
-    title: documentTitle,
-    categories: parsedCategories,
-    totalCategories: parsedCategories.length,
-    totalProducts,
-    brand: detectedBrand,
-    discountPercentage: standardDiscount,
-  };
+  return parseAnyPdfCatalog(filePath, originalName, directText, customDiscount, customBrand);
 };
 
 export const uploadPdfCatalog = async (req, res, next) => {
@@ -1120,20 +761,56 @@ export const reprocessPdfCatalog = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Catalog not found' });
     }
 
-    // Resolve local file path
+    // Resolve local file path across possible directories
     let localPath = null;
-    if (catalog.fileUrl && catalog.fileUrl.includes('/uploads/')) {
+    const candidatePaths = [];
+
+    if (catalog.fileUrl) {
       const fileName = path.basename(catalog.fileUrl);
-      localPath = path.resolve(process.cwd(), 'public', 'uploads', fileName);
+      candidatePaths.push(
+        path.resolve(process.cwd(), 'backend', 'public', 'catalogs', fileName),
+        path.resolve(process.cwd(), 'public', 'catalogs', fileName),
+        path.resolve(process.cwd(), 'frontend', 'public', 'catalogs', fileName),
+        path.resolve(process.cwd(), 'backend', 'public', 'uploads', fileName),
+        path.resolve(process.cwd(), 'public', 'uploads', fileName),
+        path.resolve(process.cwd(), 'backend', 'public', fileName),
+        path.resolve(process.cwd(), 'public', fileName)
+      );
+    }
+    if (catalog.fileName) {
+      const baseName = path.basename(catalog.fileName);
+      candidatePaths.push(
+        path.resolve(process.cwd(), 'backend', 'public', 'catalogs', baseName),
+        path.resolve(process.cwd(), 'public', 'catalogs', baseName),
+        path.resolve(process.cwd(), 'frontend', 'public', 'catalogs', baseName),
+        path.resolve(process.cwd(), 'backend', 'public', 'uploads', baseName),
+        path.resolve(process.cwd(), 'public', 'uploads', baseName)
+      );
+    }
+    if (catalog.brand) {
+      const bFile = `${catalog.brand.toLowerCase().replace(/\s+/g, '-')}-catalog.pdf`;
+      candidatePaths.push(
+        path.resolve(process.cwd(), 'backend', 'public', 'catalogs', bFile),
+        path.resolve(process.cwd(), 'public', 'catalogs', bFile),
+        path.resolve(process.cwd(), 'frontend', 'public', 'catalogs', bFile)
+      );
     }
 
-    if (!localPath || !fs.existsSync(localPath)) {
+    localPath = candidatePaths.find((p) => fs.existsSync(p));
+
+    if (!localPath) {
       // Find latest uploaded PDF in public/uploads if matching filename exists
-      const uploadsDir = path.resolve(process.cwd(), 'public', 'uploads');
-      if (fs.existsSync(uploadsDir)) {
-        const files = fs.readdirSync(uploadsDir).filter((f) => f.endsWith('.pdf'));
-        if (files.length > 0) {
-          localPath = path.join(uploadsDir, files[files.length - 1]);
+      const uploadsDirs = [
+        path.resolve(process.cwd(), 'public', 'uploads'),
+        path.resolve(process.cwd(), 'backend', 'public', 'uploads'),
+      ];
+      for (const uDir of uploadsDirs) {
+        if (fs.existsSync(uDir)) {
+          const files = fs.readdirSync(uDir).filter((f) => f.endsWith('.pdf'));
+          if (files.length > 0) {
+            localPath = path.join(uDir, files[files.length - 1]);
+            break;
+          }
         }
       }
     }
@@ -1152,12 +829,24 @@ export const reprocessPdfCatalog = async (req, res, next) => {
       categories,
       totalCategories,
       totalProducts,
-    } = await parsePdfCatalogText(localPath, catalog.fileName || catalog.title);
+      brand: parsedBrand,
+      discountPercentage: parsedDiscount,
+    } = await parsePdfCatalogText(
+      localPath,
+      catalog.fileName || catalog.title,
+      '',
+      catalog.discountPercentage,
+      catalog.brand
+    );
 
     catalog.title = catalog.title || parsedTitle;
     catalog.totalCategories = totalCategories;
     catalog.totalProducts = totalProducts;
     catalog.categories = categories;
+    catalog.brand = catalog.brand || parsedBrand;
+    if (parsedDiscount !== undefined && catalog.discountPercentage === undefined) {
+      catalog.discountPercentage = parsedDiscount;
+    }
     catalog.isActive = true;
     await catalog.save();
 
@@ -1225,13 +914,12 @@ export const getPublicPdfCatalog = async (req, res, next) => {
 
     let catalogFilter = { isActive: true, isAdminOnly: { $ne: true } };
     if (catalogId && catalogId !== 'all') {
-      catalogFilter = { _id: catalogId, isActive: true, isAdminOnly: { $ne: true } };
+      catalogFilter = { _id: catalogId };
     }
 
     let activeCatalogs = await PdfCatalog.find(catalogFilter).sort({ createdAt: -1 });
 
     if (!activeCatalogs || activeCatalogs.length === 0) {
-      // If none active under filter, check if any non-admin catalog exists
       activeCatalogs = await PdfCatalog.find({ isAdminOnly: { $ne: true } }).sort({ createdAt: -1 });
     }
 
@@ -1241,8 +929,8 @@ export const getPublicPdfCatalog = async (req, res, next) => {
       const brandMatches = activeCatalogs.filter(
         (c) =>
           (c.brand && (c.brand.toLowerCase() === bLower || c.brand.toLowerCase().includes(bLower) || bLower.includes(c.brand.toLowerCase()))) ||
-          (c.categoryName && c.categoryName.toLowerCase().includes(bLower)) ||
-          (c.title && c.title.toLowerCase().includes(bLower))
+          (c.categoryName && (c.categoryName.toLowerCase().includes(bLower) || bLower.includes(c.categoryName.toLowerCase()))) ||
+          (c.title && (c.title.toLowerCase().includes(bLower) || bLower.includes(c.title.toLowerCase())))
       );
       if (brandMatches.length > 0) {
         activeCatalogs = brandMatches;
@@ -1253,7 +941,7 @@ export const getPublicPdfCatalog = async (req, res, next) => {
       const catMatches = activeCatalogs.filter(
         (c) =>
           (c.categoryName && (c.categoryName.toLowerCase().includes(cLower) || cLower.includes(c.categoryName.toLowerCase()))) ||
-          (c.title && c.title.toLowerCase().includes(cLower))
+          (c.title && (c.title.toLowerCase().includes(cLower) || cLower.includes(c.title.toLowerCase())))
       );
       if (catMatches.length > 0) {
         activeCatalogs = catMatches;
@@ -1349,7 +1037,12 @@ export const getPublicPdfCatalog = async (req, res, next) => {
             mergedSub.image = sub.image;
           }
 
-          for (const prod of sub.products || []) {
+          let prodsToInclude = sub.products || [];
+          if ((!brand || brand === 'ALL') && (!search || !search.trim()) && (!catalogId || catalogId === 'all')) {
+            prodsToInclude = prodsToInclude.slice(0, 50);
+          }
+
+          for (const prod of prodsToInclude) {
             mergedSub.products.push({
               ...(prod.toObject ? prod.toObject() : prod),
               categoryName: prod.categoryName || cat.name,
@@ -1399,11 +1092,12 @@ export const getPublicPdfCatalog = async (req, res, next) => {
     }
 
     // Filter by search query or brand across categories, subcategories and products
-    if (search || brand) {
+    const isBrandFilter = brand && brand !== 'ALL';
+    if (search || isBrandFilter) {
       const q = (search || '').toLowerCase().trim();
       const qClean = q.replace(/s\b/gi, '');
       const tokens = q.split(/\s+/).filter((t) => t.length > 2);
-      const b = (brand || '').toLowerCase().trim();
+      const b = isBrandFilter ? brand.toLowerCase().trim() : '';
 
       filteredCategories = filteredCategories
         .map((cat) => {
@@ -1430,7 +1124,8 @@ export const getPublicPdfCatalog = async (req, res, next) => {
               );
 
               const matchingProds = (sub.products || []).filter((p) => {
-                const matchBrand = !b || (p.brand && p.brand.toLowerCase() === b);
+                const pBrandLower = (p.brand || '').toLowerCase().trim();
+                const matchBrand = !b || pBrandLower === b || pBrandLower.includes(b) || b.includes(pBrandLower);
                 if (!matchBrand) return false;
 
                 if (!q) return true;
