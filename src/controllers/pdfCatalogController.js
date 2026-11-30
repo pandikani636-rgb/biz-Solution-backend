@@ -4,6 +4,7 @@ import { PdfCatalog } from '../models/PdfCatalog.js';
 import { Service } from '../models/Service.js';
 import { ServiceCategory } from '../models/ServiceCategory.js';
 import { processUploadedFile } from '../middleware/upload.js';
+import { cloudinary, isCloudinaryConfigured } from '../config/cloudinary.js';
 import { notifyAdmins } from '../services/notificationService.js';
 import { parseAnyPdfCatalog } from '../services/catalogParserService.js';
 
@@ -644,7 +645,7 @@ export const uploadPdfCatalog = async (req, res, next) => {
         const catalog = await PdfCatalog.create({
           title: catalogTitle,
           fileName: item.fileName || 'Uploaded-Catalog.pdf',
-          fileUrl: item.fileUrl || '/sample-catalog.pdf',
+          fileUrl: item.fileUrl || '',
           fileSize: item.fileSize || 0,
           totalCategories,
           totalProducts,
@@ -912,16 +913,17 @@ export const getPublicPdfCatalog = async (req, res, next) => {
   try {
     const { search, category, brand, subcategory, catalogId } = req.query;
 
-    let catalogFilter = { isActive: true, isAdminOnly: { $ne: true } };
+    const catalogFilter = {
+      isActive: true,
+      isAdminOnly: { $ne: true },
+      uploadedBy: { $ne: null },
+      fileName: /\.pdf$/i,
+    };
     if (catalogId && catalogId !== 'all') {
-      catalogFilter = { _id: catalogId };
+      catalogFilter._id = catalogId;
     }
 
     let activeCatalogs = await PdfCatalog.find(catalogFilter).sort({ createdAt: -1 });
-
-    if (!activeCatalogs || activeCatalogs.length === 0) {
-      activeCatalogs = await PdfCatalog.find({ isAdminOnly: { $ne: true } }).sort({ createdAt: -1 });
-    }
 
     // If a specific brand is queried, filter to only matching brand catalogs
     if (brand && brand !== 'ALL' && activeCatalogs && activeCatalogs.length > 0) {
@@ -949,26 +951,17 @@ export const getPublicPdfCatalog = async (req, res, next) => {
     }
 
     if (!activeCatalogs || activeCatalogs.length === 0) {
-      // Find sample-catalog.pdf on disk if available
-      const candidatePaths = [
-        path.join(process.cwd(), 'public/sample-catalog.pdf'),
-        path.join(process.cwd(), 'backend/public/sample-catalog.pdf'),
-        path.join(process.cwd(), '../backend/public/sample-catalog.pdf'),
-        path.resolve('public/sample-catalog.pdf'),
-      ];
-      const foundSample = candidatePaths.find((p) => fs.existsSync(p));
-
-      const parsed = await parsePdfCatalogText(foundSample || '', 'PIX-Industrial-Belts-Price-List.pdf');
       return res.json({
         success: true,
         data: {
-          title: parsed.title || 'PIX Industrial Belts Master Price List',
-          fileName: 'PIX-Industrial-Belts-Price-List.pdf',
-          fileUrl: '/sample-catalog.pdf',
-          categoryName: 'Power Transmission Belts',
-          totalCategories: parsed.totalCategories,
-          totalProducts: parsed.totalProducts,
-          categories: parsed.categories,
+          _id: null,
+          title: '',
+          fileName: '',
+          fileUrl: '',
+          categoryName: '',
+          totalCategories: 0,
+          totalProducts: 0,
+          categories: [],
           catalogs: [],
         },
       });
@@ -995,7 +988,7 @@ export const getPublicPdfCatalog = async (req, res, next) => {
     const categoryMap = new Map();
 
     for (const catalog of activeCatalogs) {
-      const effectivePdfUrl = catalog.fileUrl || '/sample-catalog.pdf';
+      const effectivePdfUrl = catalog.fileUrl || '';
       for (const cat of catalog.categories || []) {
         const catKey = (cat.name || '').trim().toLowerCase();
         if (!catKey) continue;
@@ -1037,12 +1030,7 @@ export const getPublicPdfCatalog = async (req, res, next) => {
             mergedSub.image = sub.image;
           }
 
-          let prodsToInclude = sub.products || [];
-          if ((!brand || brand === 'ALL') && (!search || !search.trim()) && (!catalogId || catalogId === 'all')) {
-            prodsToInclude = prodsToInclude.slice(0, 50);
-          }
-
-          for (const prod of prodsToInclude) {
+          for (const prod of sub.products || []) {
             mergedSub.products.push({
               ...(prod.toObject ? prod.toObject() : prod),
               categoryName: prod.categoryName || cat.name,
@@ -1175,7 +1163,7 @@ export const getPublicPdfCatalog = async (req, res, next) => {
         _id: primaryCatalog._id,
         title: consolidatedTitle,
         fileName: consolidatedFileName,
-        fileUrl: primaryCatalog.fileUrl || '/sample-catalog.pdf',
+        fileUrl: primaryCatalog.fileUrl || '',
         brand: primaryCatalog.brand || '',
         categoryName: primaryCatalog.categoryName || '',
         discountPercentage: primaryCatalog.discountPercentage ?? 48,
@@ -1193,7 +1181,10 @@ export const getPublicPdfCatalog = async (req, res, next) => {
 
 export const getAdminPdfCatalogs = async (req, res, next) => {
   try {
-    const catalogs = await PdfCatalog.find()
+    const catalogs = await PdfCatalog.find({
+      uploadedBy: { $ne: null },
+      fileName: /\.pdf$/i,
+    })
       .populate('uploadedBy', 'name email')
       .sort({ createdAt: -1 });
 
@@ -1208,8 +1199,51 @@ export const getAdminPdfCatalogs = async (req, res, next) => {
 
 export const deletePdfCatalog = async (req, res, next) => {
   try {
-    const catalog = await PdfCatalog.findByIdAndDelete(req.params.id);
+    const catalog = await PdfCatalog.findOne({
+      _id: req.params.id,
+      uploadedBy: { $ne: null },
+      fileName: /\.pdf$/i,
+    });
     if (!catalog) return res.status(404).json({ success: false, message: 'Catalog not found' });
+
+    if (catalog.fileUrl) {
+      const fileUrl = new URL(catalog.fileUrl, 'http://localhost');
+      if (fileUrl.hostname === 'res.cloudinary.com') {
+        if (!isCloudinaryConfigured) {
+          return res.status(503).json({
+            success: false,
+            message: 'Cloudinary is not configured; the PDF was not deleted.',
+          });
+        }
+
+        const parts = fileUrl.pathname.split('/').filter(Boolean);
+        const uploadIndex = parts.indexOf('upload');
+        const resourceType = parts[uploadIndex - 1];
+        if (uploadIndex < 1 || !['image', 'raw'].includes(resourceType)) {
+          return res.status(400).json({ success: false, message: 'The stored PDF URL is invalid.' });
+        }
+
+        const publicIdParts = parts.slice(uploadIndex + 1);
+        if (/^v\d+$/.test(publicIdParts[0] || '')) publicIdParts.shift();
+        const publicId = decodeURIComponent(publicIdParts.join('/').replace(/\.[^/.]+$/, ''));
+        const result = await cloudinary.uploader.destroy(publicId, { resource_type: resourceType });
+        if (!['deleted', 'not found'].includes(result.result)) {
+          throw new Error('Cloudinary could not delete the stored PDF.');
+        }
+      } else if (fileUrl.pathname.startsWith('/uploads/')) {
+        const fileName = path.basename(decodeURIComponent(fileUrl.pathname));
+        if (fileName && fileName !== '.' && fileName !== '..') {
+          const candidates = [
+            path.resolve(process.cwd(), 'public', 'uploads', fileName),
+            path.resolve(process.cwd(), 'backend', 'public', 'uploads', fileName),
+          ];
+          const storedPath = candidates.find((candidate) => fs.existsSync(candidate));
+          if (storedPath) await fs.promises.unlink(storedPath);
+        }
+      }
+    }
+
+    await catalog.deleteOne();
     res.json({ success: true, message: 'Catalog deleted successfully' });
   } catch (error) {
     next(error);
@@ -1226,8 +1260,12 @@ export const getPdfProductByPartNumber = async (req, res, next) => {
     const clean = decodeURIComponent(partNumber).trim().toLowerCase();
     const cleanNoSpace = clean.replace(/[\s\-_]+/g, '');
 
-    const activeCatalogs = await PdfCatalog.find({ isActive: true }).sort({ createdAt: -1 });
-    const catalogsToSearch = activeCatalogs.length > 0 ? activeCatalogs : await PdfCatalog.find().sort({ createdAt: -1 });
+    const catalogsToSearch = await PdfCatalog.find({
+      isActive: true,
+      isAdminOnly: { $ne: true },
+      uploadedBy: { $ne: null },
+      fileName: /\.pdf$/i,
+    }).sort({ createdAt: -1 });
 
     for (const catalog of catalogsToSearch) {
       for (const cat of catalog.categories || []) {
@@ -1253,7 +1291,7 @@ export const getPdfProductByPartNumber = async (req, res, next) => {
                   subcategoryName: prod.subcategoryName || sub.name,
                   catalogId: catalog._id,
                   catalogTitle: catalog.title,
-                  pdfUrl: catalog.fileUrl || '/sample-catalog.pdf',
+                  pdfUrl: catalog.fileUrl || '',
                 },
               });
             }
@@ -1263,6 +1301,29 @@ export const getPdfProductByPartNumber = async (req, res, next) => {
     }
 
     return res.status(404).json({ success: false, message: 'Product not found in any active PDF catalog' });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const updatePdfCatalogDetails = async (req, res, next) => {
+  try {
+    const { title } = req.body;
+    if (typeof title !== 'string' || !title.trim()) {
+      return res.status(400).json({ success: false, message: 'A PDF title is required.' });
+    }
+
+    const catalog = await PdfCatalog.findOne({
+      _id: req.params.id,
+      uploadedBy: { $ne: null },
+      fileName: /\.pdf$/i,
+    });
+    if (!catalog) return res.status(404).json({ success: false, message: 'PDF catalog not found.' });
+
+    catalog.title = title.trim();
+    await catalog.save();
+
+    res.json({ success: true, message: 'PDF details updated successfully.', data: catalog });
   } catch (error) {
     next(error);
   }

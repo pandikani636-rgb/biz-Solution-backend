@@ -91,6 +91,18 @@ export const uploadUserImage = async (req, res, next) => {
   }
 };
 
+export const getMyUserUploads = async (req, res, next) => {
+  try {
+    const uploads = await UserImageUpload.find({ user: req.user._id })
+      .sort({ createdAt: -1 })
+      .select('user imageUrl originalFileName status createdAt');
+
+    res.json({ success: true, data: uploads });
+  } catch (error) {
+    next(error);
+  }
+};
+
 export const getAdminUserUploads = async (req, res, next) => {
   try {
     const { status, city, search, page = 1, limit = 50 } = req.query;

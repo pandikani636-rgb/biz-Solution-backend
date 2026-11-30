@@ -199,7 +199,9 @@ export const createTicketBooking = async (req, res, next) => {
       totalAmount: farePerPassenger * passengers.length * tripMultiplier,
     });
 
-    // Also record as a Contact Enquiry so it appears in Admin Enquiries page
+    let enquiryCreated = false;
+
+    // Also record as a Contact Enquiry so it appears in Admin Enquiries page.
     try {
       const passengerListStr = passengers
         .map((p, i) => `${i + 1}. ${p.name} (${p.age}y, ${p.gender})`)
@@ -219,14 +221,26 @@ export const createTicketBooking = async (req, res, next) => {
         detailsSummary = `Train: ${travelDetails?.trainNumber || 'N/A'} ${travelDetails?.trainName || ''} | Station: ${travelDetails?.boardingStation || 'N/A'} | Quota: ${travelDetails?.quota || 'General'} | Berth: ${travelDetails?.berthPreference || 'None'}`;
       } else if (transportType === 'flight') {
         detailsSummary = `Flight: ${travelDetails?.airline || 'Any Airline'} | Trip: ${travelDetails?.tripType === 'round_trip' ? 'Round Trip' : 'One Way'} | Cabin: ${travelDetails?.cabinClass || fareClass} | Codes: ${travelDetails?.originCode || ''} → ${travelDetails?.destinationCode || ''}`;
+      } else if (transportType === 'bus') {
+        detailsSummary = `Bus: ${travelDetails?.operator || 'Any operator'} | Boarding: ${travelDetails?.boardingPoint || 'N/A'} | Drop-off: ${travelDetails?.droppingPoint || 'N/A'} | Type: ${travelDetails?.busType || fareClass}`;
       }
+
+      const bookingExtraDetails = bookingType === 'group'
+        ? groupDetails
+        : bookingType === 'tourism'
+          ? tourismDetails
+          : {};
+      const extraDetailsSummary = Object.entries(bookingExtraDetails || {})
+        .filter(([, value]) => value !== '' && value !== null && value !== undefined)
+        .map(([key, value]) => `${key}: ${String(value).slice(0, 120)}`)
+        .join('; ');
 
       await ContactEnquiry.create({
         name: req.user.name,
         email: contactEmail,
         phone: contactPhone,
-        subject: `New ${transportType.toUpperCase()} Booking: ${sourceText} → ${destinationText} (${booking.bookingNumber})`,
-        message: `Booking Number: ${booking.bookingNumber}\nService: ${transportType.toUpperCase()} TICKET BOOKING\nBooking Type: ${bookingType.toUpperCase()}\nRoute: ${sourceText} to ${destinationText}\nDeparture: ${travelDateStr} at ${travelTimeStr}${returnDate ? `\nReturn: ${returnDate.toLocaleDateString('en-IN')} ${returnDate.toLocaleTimeString('en-IN')}` : ''}\nFare Class: ${fareClass}\nPassengers (${passengers.length}): ${passengerListStr}\nTotal Fare: ₹${farePerPassenger * passengers.length * tripMultiplier}\n${detailsSummary}\nSeat Preference: ${seatPreference || 'None'}`,
+        subject: `New ${transportType.toUpperCase()} Booking: ${sourceText} → ${destinationText} (${booking.bookingNumber})`.slice(0, 150),
+        message: `Booking Number: ${booking.bookingNumber}\nBooked by: ${booking.customerSnapshot.name} (${booking.customerSnapshot.email})\nBooking date and time: ${booking.createdAt.toLocaleString('en-IN')}\nService: ${transportType.toUpperCase()} TICKET BOOKING\nBooking Type: ${bookingType.toUpperCase()}\nRoute: ${sourceText} to ${destinationText}\nDeparture: ${travelDateStr} at ${travelTimeStr}${returnDate ? `\nReturn: ${returnDate.toLocaleDateString('en-IN')} ${returnDate.toLocaleTimeString('en-IN')}` : ''}\nFare Class: ${fareClass}\nPassenger contact: ${contactEmail} · ${contactPhone}\nPassengers (${passengers.length}): ${passengerListStr}\nTotal Fare: ₹${farePerPassenger * passengers.length * tripMultiplier}\n${detailsSummary}${extraDetailsSummary ? `\nAdditional booking details: ${extraDetailsSummary}` : ''}\nSeat Preference: ${seatPreference || 'None'}`.slice(0, 2000),
         enquiryType: 'ticket_booking',
         customer: req.user._id,
         deliveryLocation: `${sourceText} to ${destinationText}`,
@@ -234,20 +248,26 @@ export const createTicketBooking = async (req, res, next) => {
         targetPrice: farePerPassenger * passengers.length * tripMultiplier,
         internalNotes: `Auto-generated from Ticket Booking #${booking.bookingNumber} (${transportType.toUpperCase()})`,
       });
+      enquiryCreated = true;
     } catch (enquiryErr) {
-      console.warn('[Ticket Booking Enquiry Creation Notice]', enquiryErr.message);
+      console.error('[Ticket Booking Enquiry Creation Error]', enquiryErr);
     }
 
     await notifyAdmins({
-      title: `New ${transportType.toUpperCase()} Ticket Booking Enquiry`,
-      message: `${req.user.name} submitted a ${transportType.toUpperCase()} booking (${booking.bookingNumber}) for ${booking.source} to ${booking.destination}. New enquiry created in Admin Enquiries.`,
-      type: 'enquiry',
-      link: '/admin/enquiries',
+      title: enquiryCreated
+        ? `New ${transportType.toUpperCase()} Ticket Booking Enquiry`
+        : `${transportType.toUpperCase()} Ticket Booking Needs Review`,
+      message: `${req.user.name} submitted a ${transportType.toUpperCase()} booking (${booking.bookingNumber}) for ${booking.source} to ${booking.destination}.${enquiryCreated ? ' A related enquiry was created in Admin Enquiries.' : ' The booking is saved, but its enquiry could not be created; review it in Ticket Bookings.'}`,
+      type: enquiryCreated ? 'enquiry' : 'booking',
+      link: enquiryCreated ? '/admin/enquiries' : '/admin/ticket-bookings',
     });
 
     return res.status(201).json({
       success: true,
-      message: 'Ticket booking request sent. The admin will confirm availability before payment.',
+      message: enquiryCreated
+        ? 'Ticket booking request sent. The admin will confirm availability before payment.'
+        : 'Your booking was saved, but the enquiry could not be created. The admin has been notified; do not submit the booking again.',
+      enquiryCreated,
       data: booking,
     });
   } catch (error) {
@@ -309,6 +329,10 @@ export const getAllTicketBookings = async (req, res, next) => {
         { destination: regex },
         { 'customerSnapshot.name': regex },
         { 'customerSnapshot.email': regex },
+        { 'customerSnapshot.phone': regex },
+        { 'passengers.name': regex },
+        { 'passengerContact.email': regex },
+        { 'passengerContact.phone': regex },
       ];
     }
     const bookings = await TicketBooking.find(query).sort({ createdAt: -1 }).populate('customer', 'name email phone');
