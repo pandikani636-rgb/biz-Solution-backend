@@ -913,12 +913,15 @@ export const getPublicPdfCatalog = async (req, res, next) => {
   try {
     const { search, category, brand, subcategory, catalogId } = req.query;
 
-    const catalogFilter = {
+    const baseFilter = {
       isActive: true,
       isAdminOnly: { $ne: true },
-      uploadedBy: { $ne: null },
-      fileName: /\.pdf$/i,
     };
+
+    // Fetch all available public catalogs first
+    const allPublicCatalogs = await PdfCatalog.find(baseFilter).sort({ createdAt: -1 });
+
+    const catalogFilter = { ...baseFilter };
     if (catalogId && catalogId !== 'all') {
       catalogFilter._id = catalogId;
     }
@@ -932,7 +935,8 @@ export const getPublicPdfCatalog = async (req, res, next) => {
         (c) =>
           (c.brand && (c.brand.toLowerCase() === bLower || c.brand.toLowerCase().includes(bLower) || bLower.includes(c.brand.toLowerCase()))) ||
           (c.categoryName && (c.categoryName.toLowerCase().includes(bLower) || bLower.includes(c.categoryName.toLowerCase()))) ||
-          (c.title && (c.title.toLowerCase().includes(bLower) || bLower.includes(c.title.toLowerCase())))
+          (c.title && (c.title.toLowerCase().includes(bLower) || bLower.includes(c.title.toLowerCase()))) ||
+          (c.fileName && (c.fileName.toLowerCase().includes(bLower) || bLower.includes(c.fileName.toLowerCase())))
       );
       if (brandMatches.length > 0) {
         activeCatalogs = brandMatches;
@@ -951,6 +955,10 @@ export const getPublicPdfCatalog = async (req, res, next) => {
     }
 
     if (!activeCatalogs || activeCatalogs.length === 0) {
+      activeCatalogs = allPublicCatalogs.length > 0 ? allPublicCatalogs : [];
+    }
+
+    if (activeCatalogs.length === 0) {
       return res.json({
         success: true,
         data: {
@@ -968,7 +976,7 @@ export const getPublicPdfCatalog = async (req, res, next) => {
     }
 
     // Prepare catalog summary list for the frontend
-    const catalogSummaries = activeCatalogs.map((c) => ({
+    const catalogSummaries = (allPublicCatalogs.length > 0 ? allPublicCatalogs : activeCatalogs).map((c) => ({
       _id: c._id,
       title: c.title,
       fileName: c.fileName,
@@ -1181,10 +1189,7 @@ export const getPublicPdfCatalog = async (req, res, next) => {
 
 export const getAdminPdfCatalogs = async (req, res, next) => {
   try {
-    const catalogs = await PdfCatalog.find({
-      uploadedBy: { $ne: null },
-      fileName: /\.pdf$/i,
-    })
+    const catalogs = await PdfCatalog.find()
       .populate('uploadedBy', 'name email')
       .sort({ createdAt: -1 });
 
@@ -1199,11 +1204,7 @@ export const getAdminPdfCatalogs = async (req, res, next) => {
 
 export const deletePdfCatalog = async (req, res, next) => {
   try {
-    const catalog = await PdfCatalog.findOne({
-      _id: req.params.id,
-      uploadedBy: { $ne: null },
-      fileName: /\.pdf$/i,
-    });
+    const catalog = await PdfCatalog.findById(req.params.id);
     if (!catalog) return res.status(404).json({ success: false, message: 'Catalog not found' });
 
     if (catalog.fileUrl) {

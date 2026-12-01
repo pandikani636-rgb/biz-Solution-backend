@@ -345,7 +345,7 @@ export const getMyCustomerQuotations = async (req, res, next) => {
   try {
     const userEmail = req.user.email ? req.user.email.toLowerCase() : '';
     const userPhone = req.user.phone || '';
-    
+
     const orConditions = [{ customer: req.user._id }];
     if (userEmail) {
       orConditions.push({ email: userEmail });
@@ -525,6 +525,131 @@ export const adminCreateQuotation = async (req, res, next) => {
       success: true,
       message: `Quotation ENQ No: ${quotationNumber} created successfully.`,
       data: quotation,
+    });
+  } catch (error) {
+    next(error);
+  }
+};
+
+export const adminCreateManualInvoice = async (req, res, next) => {
+  try {
+    const {
+      name,
+      email,
+      phone,
+      companyName,
+      gstin,
+      deliveryLocation,
+      items = [],
+      deliveryCharge = 0,
+      taxRate = 18,
+      paymentTerms = '7 DAYS CREDIT',
+      deliveryTerms = 'SELF TO SRIVIL',
+      notes = '',
+    } = req.body;
+
+    const normalizedEmail = String(email || '').trim().toLowerCase() || 'sales@balumuni.com';
+    if (!name || !name.trim()) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide the customer name.',
+      });
+    }
+
+    if (!Array.isArray(items) || items.length === 0) {
+      return res.status(400).json({ success: false, message: 'Add at least one invoice item.' });
+    }
+
+    const invalidItem = items.some((item) => {
+      const description = String(item.description || item.name || '').trim();
+      const quantity = Number(item.quantity);
+      const rate = Number(item.rate);
+      return !description || !Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(rate) || rate < 0;
+    });
+    if (invalidItem) {
+      return res.status(400).json({
+        success: false,
+        message: 'Each item needs a description, a positive quantity, and a valid unit rate.',
+      });
+    }
+
+    const deliveryAmount = Number(deliveryCharge);
+    const parsedTaxRate = Number(taxRate);
+    if (!Number.isFinite(deliveryAmount) || deliveryAmount < 0 || !Number.isFinite(parsedTaxRate) || parsedTaxRate < 0 || parsedTaxRate > 100) {
+      return res.status(400).json({ success: false, message: 'Provide valid delivery charge and tax rate values.' });
+    }
+
+    const formattedItems = items.map((item) => {
+      const description = String(item.description || item.name).trim();
+      const quantity = Number(item.quantity);
+      const rate = Math.round(Number(item.rate) * 100) / 100;
+      const amount = Math.round(quantity * rate * 100) / 100;
+      return {
+        category: String(item.category || 'Manual Invoice'),
+        partNumber: String(item.partNumber || ''),
+        name: description,
+        description,
+        hsn: String(item.hsn || '8482'),
+        quantity,
+        mrp: rate,
+        discountPercentage: 0,
+        rate,
+        amount,
+      };
+    });
+
+    const subtotal = Math.round(formattedItems.reduce((sum, item) => sum + item.amount, 0) * 100) / 100;
+    const taxAmount = Math.round(((subtotal + deliveryAmount) * parsedTaxRate) / 100 * 100) / 100;
+    const totalAmount = Math.round((subtotal + deliveryAmount + taxAmount) * 100) / 100;
+    const now = new Date();
+    const month = now.getMonth() + 1;
+    const year = String(now.getFullYear()).slice(-2);
+    const startOfMonth = new Date(now.getFullYear(), now.getMonth(), 1);
+    const monthlySequence = (await ContactEnquiry.countDocuments({
+      enquiryType: { $in: ['rfq', 'bulk_order'] },
+      createdAt: { $gte: startOfMonth },
+    })) + 1;
+    const invoiceNumber = `INV-MAN-${now.getFullYear()}${String(month).padStart(2, '0')}-${String(monthlySequence).padStart(4, '0')}`;
+    const existingUser = await User.findOne({ email: normalizedEmail });
+
+    const invoice = await ContactEnquiry.create({
+      name: String(name).trim(),
+      email: normalizedEmail,
+      phone: String(phone || '').trim(),
+      subject: `Manual Tax Invoice ${invoiceNumber}`,
+      message: String(notes || 'Invoice created manually by an administrator.'),
+      enquiryType: 'rfq',
+      quotationNumber: `MAN-${monthlySequence}-${month}-${year}`,
+      monthlySequence,
+      customer: existingUser?._id || null,
+      companyName: String(companyName || '').trim(),
+      gstin: String(gstin || '').trim(),
+      deliveryLocation: String(deliveryLocation || '').trim(),
+      brand: 'Manual Invoice',
+      partNumber: formattedItems.map((item) => item.partNumber || item.name).join(', '),
+      quantity: formattedItems.reduce((sum, item) => sum + item.quantity, 0),
+      targetPrice: subtotal,
+      approvedPrice: totalAmount,
+      items: formattedItems,
+      subtotal,
+      deliveryCharge: deliveryAmount,
+      taxRate: parsedTaxRate,
+      taxAmount,
+      totalAmount,
+      paymentTerms: String(paymentTerms || '7 DAYS CREDIT').trim(),
+      deliveryTerms: String(deliveryTerms || 'SELF TO SRIVIL').trim(),
+      invoiceGenerated: true,
+      invoiceNumber,
+      invoiceDate: now,
+      approvedAt: now,
+      status: ENQUIRY_STATUS.APPROVED,
+      internalNotes: String(notes || ''),
+    });
+
+    res.status(201).json({
+      success: true,
+      message: `Manual invoice ${invoiceNumber} created successfully.`,
+      data: invoice,
     });
   } catch (error) {
     next(error);
