@@ -63,7 +63,7 @@ export const submitEnquiry = async (req, res, next) => {
           category: it.category || brand || '',
           partNumber: it.partNumber || partNumber || '',
           name: it.name || it.partNumber || '',
-          description: it.description || `${it.category || ''} ${it.partNumber || ''}`.trim(),
+          description: it.description || it.name || it.partNumber || '',
           hsn: it.hsn || '8482',
           quantity: qty,
           mrp,
