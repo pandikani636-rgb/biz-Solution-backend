@@ -673,9 +673,18 @@ export const updateQuotation = async (req, res, next) => {
       phone,
       gstin,
       deliveryLocation,
+      billingName,
+      billingAddress,
+      billingPhone,
+      billingGstin,
+      quotationNumber,
+      enquiryNumber,
+      quotationDate,
+      invoiceNumber,
+      invoiceDate,
       items,
       deliveryCharge,
-      taxRate = 18,
+      taxRate,
       paymentTerms,
       deliveryTerms,
       status,
@@ -684,12 +693,30 @@ export const updateQuotation = async (req, res, next) => {
       replyMessage,
     } = req.body;
 
-    if (name) enquiry.name = name;
+    if (name && name.trim()) enquiry.name = name.trim();
     if (companyName !== undefined) enquiry.companyName = companyName;
-    if (email) enquiry.email = email.toLowerCase();
+    if (email && email.trim()) enquiry.email = email.trim().toLowerCase();
     if (phone !== undefined) enquiry.phone = phone;
     if (gstin !== undefined) enquiry.gstin = gstin;
     if (deliveryLocation !== undefined) enquiry.deliveryLocation = deliveryLocation;
+    if (billingName !== undefined) enquiry.billingName = billingName;
+    if (billingAddress !== undefined) enquiry.billingAddress = billingAddress;
+    if (billingPhone !== undefined) enquiry.billingPhone = billingPhone;
+    if (billingGstin !== undefined) enquiry.billingGstin = billingGstin;
+    if (quotationNumber !== undefined) enquiry.quotationNumber = quotationNumber;
+    if (enquiryNumber !== undefined) enquiry.enquiryNumber = enquiryNumber;
+    if (quotationDate !== undefined) {
+      enquiry.quotationDate = quotationDate ? new Date(quotationDate) : null;
+    }
+    if (invoiceNumber !== undefined) {
+      enquiry.invoiceNumber = invoiceNumber;
+      if (invoiceNumber && !enquiry.invoiceGenerated) {
+        enquiry.invoiceGenerated = true;
+      }
+    }
+    if (invoiceDate !== undefined) {
+      enquiry.invoiceDate = invoiceDate ? new Date(invoiceDate) : null;
+    }
     if (paymentTerms !== undefined) enquiry.paymentTerms = paymentTerms;
     if (deliveryTerms !== undefined) enquiry.deliveryTerms = deliveryTerms;
     if (internalNotes !== undefined) enquiry.internalNotes = internalNotes;
@@ -712,8 +739,8 @@ export const updateQuotation = async (req, res, next) => {
         return {
           category: it.category || '',
           partNumber: it.partNumber || '',
-          name: it.name || it.partNumber || '',
-          description: it.description || `${it.category || ''} ${it.partNumber || ''}`.trim(),
+          name: it.name || it.description || it.partNumber || '',
+          description: it.description || it.name || `${it.category || ''} ${it.partNumber || ''}`.trim(),
           hsn: it.hsn || '8482',
           quantity: qty,
           mrp,
@@ -725,7 +752,7 @@ export const updateQuotation = async (req, res, next) => {
 
       const subtotal = enquiry.items.reduce((acc, it) => acc + (it.amount || 0), 0);
       const delCharge = deliveryCharge !== undefined ? Number(deliveryCharge) : (enquiry.deliveryCharge || 0);
-      const tRate = Number(taxRate) || 18;
+      const tRate = taxRate !== undefined ? Number(taxRate) : (enquiry.taxRate || 18);
       const taxAmount = Math.round(((subtotal + delCharge) * (tRate / 100)) * 100) / 100;
       const totalAmount = Math.round((subtotal + delCharge + taxAmount) * 100) / 100;
 
@@ -735,17 +762,19 @@ export const updateQuotation = async (req, res, next) => {
       enquiry.taxAmount = taxAmount;
       enquiry.totalAmount = totalAmount;
       enquiry.approvedPrice = totalAmount;
-      enquiry.partNumber = enquiry.items.map((i) => i.partNumber).join(', ');
+      enquiry.partNumber = enquiry.items.map((i) => i.partNumber || i.name).filter(Boolean).join(', ');
       enquiry.quantity = enquiry.items.reduce((acc, it) => acc + it.quantity, 0) || 1;
-    } else if (deliveryCharge !== undefined) {
-      enquiry.deliveryCharge = Number(deliveryCharge);
+    } else if (deliveryCharge !== undefined || taxRate !== undefined) {
+      const delCharge = deliveryCharge !== undefined ? Number(deliveryCharge) : (enquiry.deliveryCharge || 0);
+      const tRate = taxRate !== undefined ? Number(taxRate) : (enquiry.taxRate || 18);
       const subtotal = enquiry.subtotal || 0;
-      const tRate = enquiry.taxRate || 18;
-      enquiry.taxAmount = Math.round(((subtotal + enquiry.deliveryCharge) * (tRate / 100)) * 100) / 100;
-      enquiry.totalAmount = Math.round((subtotal + enquiry.deliveryCharge + enquiry.taxAmount) * 100) / 100;
+      enquiry.deliveryCharge = delCharge;
+      enquiry.taxRate = tRate;
+      enquiry.taxAmount = Math.round(((subtotal + delCharge) * (tRate / 100)) * 100) / 100;
+      enquiry.totalAmount = Math.round((subtotal + delCharge + enquiry.taxAmount) * 100) / 100;
     }
 
-    if (approvedPrice !== undefined) {
+    if (approvedPrice !== undefined && !Array.isArray(items)) {
       enquiry.approvedPrice = Number(approvedPrice);
     }
 
@@ -771,12 +800,15 @@ export const generateInvoiceFromQuotation = async (req, res, next) => {
       return res.status(404).json({ success: false, message: 'Quotation not found' });
     }
 
-    const cleanNum = (enquiry.quotationNumber || '1').replace(/\//g, '-');
-    const invoiceNumber = `INV-${cleanNum}`;
+    const sourceEnqNo = (enquiry.enquiryNumber || enquiry.quotationNumber || '1').trim();
+    const cleanNum = sourceEnqNo.replace(/\//g, '-');
+    const invoiceNumber = enquiry.invoiceNumber || `INV-${cleanNum}`;
 
     enquiry.invoiceGenerated = true;
     enquiry.invoiceNumber = invoiceNumber;
-    enquiry.invoiceDate = new Date();
+    if (!enquiry.invoiceDate) {
+      enquiry.invoiceDate = new Date();
+    }
     await enquiry.save();
 
     res.json({

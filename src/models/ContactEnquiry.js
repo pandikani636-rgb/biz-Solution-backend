@@ -43,9 +43,38 @@ const contactEnquirySchema = new mongoose.Schema(
       default: '',
       index: true,
     },
+    enquiryNumber: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    quotationDate: {
+      type: Date,
+      default: null,
+    },
     monthlySequence: {
       type: Number,
       default: 1,
+    },
+    billingName: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    billingAddress: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    billingPhone: {
+      type: String,
+      trim: true,
+      default: '',
+    },
+    billingGstin: {
+      type: String,
+      trim: true,
+      default: '',
     },
     customer: {
       type: mongoose.Schema.Types.ObjectId,
