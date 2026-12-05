@@ -83,9 +83,29 @@ describe('Backend API Endpoints', () => {
   it('POST /api/v1/auth/login with invalid password should fail', async () => {
     const res = await request(app)
       .post('/api/v1/auth/login')
-      .send({ email: 'admin@bizzolution.com', password: 'WrongPassword' });
+      .send({ email: 'balumuniandassociates@gmail.com', password: 'WrongPassword' });
 
     assert.strictEqual(res.status, 401);
     assert.strictEqual(res.body.success, false);
+  });
+
+  it('POST /api/v1/auth/login with legacy default admin credentials should fail', async () => {
+    const res = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ email: 'admin@bizzolution.com', password: 'Admin@123456' });
+
+    assert.strictEqual(res.status, 401);
+    assert.strictEqual(res.body.success, false);
+  });
+
+  it('POST /api/v1/auth/login with valid admin credentials should succeed', async () => {
+    const res = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ email: 'balumuniandassociates@gmail.com', password: 'balumuni$987654' });
+
+    assert.strictEqual(res.status, 200);
+    assert.strictEqual(res.body.success, true);
+    assert.strictEqual(res.body.user.role, 'admin');
+    assert.ok(res.body.token);
   });
 });

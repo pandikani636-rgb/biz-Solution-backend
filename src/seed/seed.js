@@ -16,6 +16,7 @@ import { Payment } from '../models/Payment.js';
 import { Invoice } from '../models/Invoice.js';
 import { ContactEnquiry } from '../models/ContactEnquiry.js';
 import { ROLES, BOOKING_STATUS, PAYMENT_STATUS, DISCOUNT_TYPES } from '../config/constants.js';
+import { ADMIN_EMAIL, ADMIN_PASSWORD } from '../config/ensureAdmin.js';
 import { ensureMongoRunning } from '../config/mongoLauncher.js';
 
 const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/biz_zolution';
@@ -50,18 +51,19 @@ export const seedDatabase = async () => {
 
     // 1. Create Users (Admin & Customer)
     const admin = await User.create({
-      name: 'Karthick Kumar K (Admin)',
-      email: 'admin@bizzolution.com',
-      password: 'Admin@123456',
-      phone: '+91 98765 00001',
+      name: 'Balumuni and Associates (Admin)',
+      email: ADMIN_EMAIL,
+      password: ADMIN_PASSWORD,
+      phone: '+91 74184 23238',
       role: ROLES.ADMIN,
       isActive: true,
+      isEmailVerified: true,
       avatar: '',
       address: {
-        street: 'Industrial Complex, Phase II',
-        city: 'Coimbatore',
+        street: '45B/16 Noorullah Mall, Oothumalai Paradesimadam Street',
+        city: 'Srivilliputtur',
         state: 'Tamil Nadu',
-        postalCode: '641018',
+        postalCode: '626125',
         country: 'India',
       },
     });

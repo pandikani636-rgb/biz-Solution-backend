@@ -1,6 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { User } from '../models/User.js';
 import { ROLES } from '../config/constants.js';
+import { ensureAdminAccount } from '../config/ensureAdmin.js';
 import { sendWelcomeEmail } from '../services/emailService.js';
 
 const generateToken = (id) => {
@@ -62,6 +63,8 @@ export const register = async (req, res, next) => {
 
 export const login = async (req, res, next) => {
   try {
+    await ensureAdminAccount();
+
     const { email, password } = req.body;
 
     if (!email || !password) {

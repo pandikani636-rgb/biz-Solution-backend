@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { ensureMongoRunning } from './mongoLauncher.js';
+import { ensureAdminAccount } from './ensureAdmin.js';
 
 export const connectDB = async () => {
   // If already connected (cached connection in serverless or persistent process), return existing connection
@@ -23,6 +24,7 @@ export const connectDB = async () => {
       tlsAllowInvalidCertificates: !isProduction || uri.includes('mongodb.net'),
     });
     console.log(`[Database] MongoDB Connected: ${conn.connection.host}/${conn.connection.name}`);
+    await ensureAdminAccount();
     return conn;
   } catch (error) {
     console.error(`\n===============================================================`);
