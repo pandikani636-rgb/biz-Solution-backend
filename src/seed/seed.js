@@ -18,6 +18,7 @@ import { ContactEnquiry } from '../models/ContactEnquiry.js';
 import { ROLES, BOOKING_STATUS, PAYMENT_STATUS, DISCOUNT_TYPES } from '../config/constants.js';
 import { ADMIN_EMAIL, ADMIN_PASSWORD } from '../config/ensureAdmin.js';
 import { ensureMongoRunning } from '../config/mongoLauncher.js';
+import { ADMIN_EMAIL, ADMIN_PASSWORD } from '../config/ensureAdmin.js';
 
 const MONGODB_URI = process.env.MONGODB_URI || 'mongodb://127.0.0.1:27017/biz_zolution';
 

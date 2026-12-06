@@ -233,16 +233,16 @@ export const getServices = async (req, res, next) => {
     if (search && search.trim()) {
       const q = search.trim().toLowerCase();
       try {
-        const activeCatalogs = await PdfCatalog.find({ isActive: true }).sort({ createdAt: -1 });
-        const catalogsToScan = activeCatalogs.length > 0 ? activeCatalogs : await PdfCatalog.find().sort({ createdAt: -1 }).limit(5);
+        const catalogsToScan = await PdfCatalog.find({
+          isActive: true,
+          isAdminOnly: { $ne: true },
+          uploadedBy: { $ne: null },
+          fileName: /\.pdf$/i,
+        }).sort({ createdAt: -1 });
 
         const pdfMatches = [];
         for (const catalog of catalogsToScan) {
-          let categories = catalog ? catalog.categories : [];
-          if (!categories || categories.length === 0) {
-            const dummy = await parsePdfCatalogText('', 'Default Industrial Catalog');
-            categories = dummy.categories;
-          }
+          const categories = Array.isArray(catalog?.categories) ? catalog.categories : [];
 
           const qClean = q.replace(/s\b/gi, '');
           for (const cat of categories) {
@@ -336,8 +336,12 @@ export const getServiceBySlugOrId = async (req, res, next) => {
       const cleanNoSpace = clean.replace(/[\s\-_]+/g, '');
 
       try {
-        const activeCatalogs = await PdfCatalog.find({ isActive: true }).sort({ createdAt: -1 });
-        const catalogsToScan = activeCatalogs.length > 0 ? activeCatalogs : await PdfCatalog.find().sort({ createdAt: -1 }).limit(5);
+        const catalogsToScan = await PdfCatalog.find({
+          isActive: true,
+          isAdminOnly: { $ne: true },
+          uploadedBy: { $ne: null },
+          fileName: /\.pdf$/i,
+        }).sort({ createdAt: -1 });
 
         let foundPdfProd = null;
         let foundCat = null;
@@ -345,11 +349,7 @@ export const getServiceBySlugOrId = async (req, res, next) => {
         let foundCatalog = null;
 
         for (const catalog of catalogsToScan) {
-          let categories = catalog ? catalog.categories : [];
-          if (!categories || categories.length === 0) {
-            const dummy = await parsePdfCatalogText('', 'Default Industrial Catalog');
-            categories = dummy.categories;
-          }
+          const categories = Array.isArray(catalog?.categories) ? catalog.categories : [];
 
           for (const cat of categories) {
             for (const sub of cat.subcategories || []) {
