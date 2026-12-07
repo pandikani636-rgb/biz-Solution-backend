@@ -942,6 +942,9 @@ export const getPublicPdfCatalog = async (req, res, next) => {
         .map((c) => c._id);
       if (matchedIds.length > 0) {
         catalogFilter._id = { $in: matchedIds };
+      } else {
+        const esc = brand.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        catalogFilter['categories.subcategories.products.brand'] = new RegExp(esc, 'i');
       }
     } else if (category && category !== 'ALL') {
       const cLower = category.toLowerCase().trim();
@@ -954,6 +957,9 @@ export const getPublicPdfCatalog = async (req, res, next) => {
         .map((c) => c._id);
       if (matchedIds.length > 0) {
         catalogFilter._id = { $in: matchedIds };
+      } else {
+        const esc = category.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        catalogFilter['categories.name'] = new RegExp(esc, 'i');
       }
     }
 
