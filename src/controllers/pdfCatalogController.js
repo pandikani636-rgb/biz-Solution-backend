@@ -916,11 +916,9 @@ export const getPublicPdfCatalog = async (req, res, next) => {
     const baseFilter = {
       isActive: true,
       isAdminOnly: { $ne: true },
-      uploadedBy: { $ne: null },
-      fileName: /\.pdf$/i,
     };
 
-    // Fetch all available admin-uploaded public PDF catalogs first
+    // Fetch all available public catalogs first
     const allPublicCatalogs = await PdfCatalog.find(baseFilter).sort({ createdAt: -1 });
 
     const catalogFilter = { ...baseFilter };
@@ -930,42 +928,55 @@ export const getPublicPdfCatalog = async (req, res, next) => {
 
     let activeCatalogs = await PdfCatalog.find(catalogFilter).sort({ createdAt: -1 });
 
-    // If a specific brand is queried, strictly filter to only matching uploaded brand catalogs
+    // If a specific brand is queried, filter to only matching brand catalogs
     if (brand && brand !== 'ALL' && activeCatalogs && activeCatalogs.length > 0) {
       const bLower = brand.toLowerCase().trim();
-      activeCatalogs = activeCatalogs.filter(
+      const brandMatches = activeCatalogs.filter(
         (c) =>
           (c.brand && (c.brand.toLowerCase() === bLower || c.brand.toLowerCase().includes(bLower) || bLower.includes(c.brand.toLowerCase()))) ||
           (c.categoryName && (c.categoryName.toLowerCase().includes(bLower) || bLower.includes(c.categoryName.toLowerCase()))) ||
           (c.title && (c.title.toLowerCase().includes(bLower) || bLower.includes(c.title.toLowerCase()))) ||
-          (c.fileName && (c.fileName.toLowerCase().includes(bLower) || bLower.includes(c.fileName.toLowerCase()))) ||
-          (c.categories || []).some((cat) =>
-            (cat.subcategories || []).some((sub) =>
-              (sub.products || []).some(
-                (p) =>
-                  p.brand &&
-                  (p.brand.toLowerCase() === bLower ||
-                    p.brand.toLowerCase().includes(bLower) ||
-                    bLower.includes(p.brand.toLowerCase()))
-              )
-            )
-          )
+          (c.fileName && (c.fileName.toLowerCase().includes(bLower) || bLower.includes(c.fileName.toLowerCase())))
       );
+      if (brandMatches.length > 0) {
+        activeCatalogs = brandMatches;
+      }
     } else if (category && category !== 'ALL' && activeCatalogs && activeCatalogs.length > 0) {
-      // If a category is queried, strictly filter to uploaded catalogs matching that category
+      // If a category is queried, filter to catalogs matching that category
       const cLower = category.toLowerCase().trim();
-      activeCatalogs = activeCatalogs.filter(
+      const catMatches = activeCatalogs.filter(
         (c) =>
           (c.categoryName && (c.categoryName.toLowerCase().includes(cLower) || cLower.includes(c.categoryName.toLowerCase()))) ||
-          (c.title && (c.title.toLowerCase().includes(cLower) || cLower.includes(c.title.toLowerCase()))) ||
-          (c.categories || []).some(
-            (cat) => cat.name && (cat.name.toLowerCase().includes(cLower) || cLower.includes(cat.name.toLowerCase()))
-          )
+          (c.title && (c.title.toLowerCase().includes(cLower) || cLower.includes(c.title.toLowerCase())))
       );
+      if (catMatches.length > 0) {
+        activeCatalogs = catMatches;
+      }
     }
 
-    // Prepare catalog summary list for the frontend from admin-uploaded public PDFs only
-    const catalogSummaries = allPublicCatalogs.map((c) => ({
+    if (!activeCatalogs || activeCatalogs.length === 0) {
+      activeCatalogs = allPublicCatalogs.length > 0 ? allPublicCatalogs : [];
+    }
+
+    if (activeCatalogs.length === 0) {
+      return res.json({
+        success: true,
+        data: {
+          _id: null,
+          title: '',
+          fileName: '',
+          fileUrl: '',
+          categoryName: '',
+          totalCategories: 0,
+          totalProducts: 0,
+          categories: [],
+          catalogs: [],
+        },
+      });
+    }
+
+    // Prepare catalog summary list for the frontend
+    const catalogSummaries = (allPublicCatalogs.length > 0 ? allPublicCatalogs : activeCatalogs).map((c) => ({
       _id: c._id,
       title: c.title,
       fileName: c.fileName,
@@ -980,23 +991,6 @@ export const getPublicPdfCatalog = async (req, res, next) => {
       isActive: c.isActive,
       categories: c.categories,
     }));
-
-    if (!activeCatalogs || activeCatalogs.length === 0) {
-      return res.json({
-        success: true,
-        data: {
-          _id: null,
-          title: '',
-          fileName: '',
-          fileUrl: '',
-          categoryName: '',
-          totalCategories: 0,
-          totalProducts: 0,
-          categories: [],
-          catalogs: catalogSummaries,
-        },
-      });
-    }
 
     // Merge categories across all active catalogs
     const categoryMap = new Map();
@@ -1195,10 +1189,7 @@ export const getPublicPdfCatalog = async (req, res, next) => {
 
 export const getAdminPdfCatalogs = async (req, res, next) => {
   try {
-    const catalogs = await PdfCatalog.find({
-      uploadedBy: { $ne: null },
-      fileName: /\.pdf$/i,
-    })
+    const catalogs = await PdfCatalog.find()
       .populate('uploadedBy', 'name email')
       .sort({ createdAt: -1 });
 
