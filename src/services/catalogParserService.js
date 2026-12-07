@@ -193,35 +193,54 @@ export function extractDiamondProducts(text, standardDiscount = 48) {
   const seen = new Set();
 
   for (const line of lines) {
-    const m = line.match(/^(D[0-9A-Z]+)\s+([0-9\.\sXx]+(?:\s+[0-9\/\.\sXx]+)?)\s+([\d,]+)/i);
-    if (m) {
-      const part = m[1].trim();
-      const dims = m[2].trim();
-      const price = parseFloat(m[3].replace(/,/g, ''));
-      if (part && price > 0 && !seen.has(part)) {
-        seen.add(part);
-        const isDuplex = part.endsWith('02') || part.endsWith('2');
-        const isTriplex = part.endsWith('03') || part.endsWith('3');
-        let subcat = 'Simplex Roller Chains (DIN 8187 / ISO 606)';
-        if (isTriplex) subcat = 'Triplex Roller Chains (Heavy Transmission)';
-        else if (isDuplex) subcat = 'Duplex Roller Chains (Double Strand)';
+    // Format: "D04B01  6.0 x 2.8  1690  5150  33" or "D06101  9.53 x 5.72  3/8 x 7/32  596  1822  21  32"
+    const m = line.match(/^(D[0-9A-Z]+)\s+([^\t]+?)\s+([\d,]+(?:\.\d{2})?)(?:\s+[\d,\.]+)*$/i);
+    const tabParts = line.split(/\t+/).map((s) => s.trim()).filter(Boolean);
+    let part = '';
+    let dims = '';
+    let price = 0;
 
-        products.push({
-          partNumber: part,
-          name: `Diamond ${part} Industrial Roller Chain (${dims})`,
-          brand: 'Diamond',
-          categoryName: 'Roller Chains & Sprockets',
-          subcategoryName: subcat,
-          section: subcat,
-          dimensions: dims,
-          mrp: price,
-          discountPercentage: standardDiscount,
-          wholesalePrice: Math.round(price * (1 - standardDiscount / 100)),
-          image: SECTION_IMAGES['diamond-chain'],
-          specifications: `Pitch & Width: ${dims} • Heat-treated alloy pins with shot-peened plates`,
-          inStock: true,
-        });
+    if (tabParts.length >= 3 && /^D[0-9A-Z]+$/i.test(tabParts[0])) {
+      part = tabParts[0].toUpperCase();
+      const dimParts = [];
+      for (let i = 1; i < tabParts.length; i++) {
+        const cleanNum = tabParts[i].replace(/,/g, '');
+        if (/^\d+(\.\d{1,2})?$/.test(cleanNum)) {
+          price = parseFloat(cleanNum);
+          break;
+        }
+        dimParts.push(tabParts[i]);
       }
+      dims = dimParts.join(' • ');
+    } else if (m) {
+      part = m[1].trim().toUpperCase();
+      dims = m[2].trim();
+      price = parseFloat(m[3].replace(/,/g, ''));
+    }
+
+    if (part && price > 0 && !seen.has(part)) {
+      seen.add(part);
+      const isDuplex = part.endsWith('02') || part.endsWith('2');
+      const isTriplex = part.endsWith('03') || part.endsWith('3');
+      let subcat = 'Simplex Roller Chains (DIN 8187 / ISO 606)';
+      if (isTriplex) subcat = 'Triplex Roller Chains (Heavy Transmission)';
+      else if (isDuplex) subcat = 'Duplex Roller Chains (Double Strand)';
+
+      products.push({
+        partNumber: part,
+        name: `Diamond ${part} Industrial Roller Chain (${dims || 'Standard Pitch'})`,
+        brand: 'Diamond',
+        categoryName: 'Roller Chains & Sprockets',
+        subcategoryName: subcat,
+        section: subcat,
+        dimensions: dims || part,
+        mrp: price,
+        discountPercentage: standardDiscount,
+        wholesalePrice: Math.round(price * (1 - standardDiscount / 100)),
+        image: SECTION_IMAGES['diamond-chain'],
+        specifications: `Pitch & Width: ${dims || part} • Heat-treated alloy pins with shot-peened plates`,
+        inStock: true,
+      });
     }
   }
   return products;
@@ -511,24 +530,30 @@ export function extractSkfProducts(text, standardDiscount = 10) {
 // 8. MOTORS & GEARS EXTRACTOR (Siemens, ABB, Crompton, Bharat Bijlee, Shanthi Gears, Vignesh Gears)
 export function extractMotorsAndGears(text, brand, standardDiscount = 48) {
   const products = [];
-  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  // Normalize wrapped decimals like "118,000.0\n0" -> "118,000.00"
+  const normalizedText = String(text || '').replace(/(\d[\d,]*\.\d)\s*\r?\n\s*(\d)\b/g, '$1$2');
+  const lines = normalizedText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const seen = new Set();
+
+  const headerPrefixes = /^(STANDARDS:|BRAND:|TAXATION:|DISPATCH:|VERIFICATION:|BALUMUNI|SIEMENS INDUSTRIAL|ABB LTD|CROMPTON GREAVES|BHARAT BIJLEE|SHANTHI GEARS|VIGNESH GEARS|Official |Part Number)/i;
 
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
-    // Check if line contains a decimal price e.g. "26,000.00" or "148,000.00"
-    const priceMatch = line.match(/([\d,]+\.00)\s+(\d+%\s+[\d,]+\.00)?/);
+    const priceMatch = line.match(/([\d,]+\.\d{2})\s+(\d+%\s+[\d,]+\.\d{2})?/);
     if (priceMatch) {
       const price = parseFloat(priceMatch[1].replace(/,/g, ''));
-      if (price > 1000) {
-        // Look backwards for part number and description
+      if (price >= 500) {
         let partCandidate = '';
         let descCandidate = '';
-        for (let j = Math.max(0, i - 12); j < i; j++) {
+        for (let j = Math.max(0, i - 14); j < i; j++) {
           const prev = lines[j];
-          if (prev.includes(brand) || prev.startsWith('Siemens') || prev.startsWith('ABB') || prev.startsWith('CG') || prev.startsWith('BB') || prev.startsWith('Shanthi') || prev.startsWith('Vignesh')) {
-            partCandidate = prev;
-            descCandidate = lines[j + 1] || prev;
+          if (headerPrefixes.test(prev)) continue;
+          if (/^(Siemens\s+1LE7|ABB\s+M2BAX|CG\s+[\d\.]+|BB\s+Synchrovert|Shanthi\s+(?:Worm|Helical|Bevel)|Vignesh\s+(?:Spur|Helical|Bevel|Internal))/i.test(prev)) {
+            const nextLine = lines[j + 1] || '';
+            const isWrappedPart = /^(\d+(?:\.\d+)?kW|[\d\.]+["']|\d+:\d+|\d+T|Bevel-Helical|\d+M)/i.test(nextLine);
+            partCandidate = isWrappedPart ? `${prev} ${nextLine}`.trim() : prev;
+            const descStart = isWrappedPart ? j + 2 : j + 1;
+            descCandidate = lines.slice(descStart, Math.min(descStart + 2, i)).join(' ').trim() || partCandidate;
             break;
           }
         }
@@ -568,6 +593,7 @@ export function extractGenericTabularProducts(text, brand, standardDiscount = 48
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const seen = new Set();
   const rowRegex = /\b([A-Z0-9\/\.\-]+(?:[\s\-][A-Z0-9\/\.\-]+)?)\s+(?:INR|Rs\.?|₹)?\s*([\d,]+(?:\.\d{2})?)\b/gi;
+  const stopWords = /^(page|tel|ref|date|total|gst|taxation|dispatch|hsn|hours|verification|standards|brand|balumuni|ratio|efficiency|frame|speed)$/i;
 
   for (const line of lines) {
     let match;
@@ -580,11 +606,7 @@ export function extractGenericTabularProducts(text, brand, standardDiscount = 48
         part.length >= 2 &&
         part.length <= 32 &&
         !seen.has(part) &&
-        !part.startsWith('Page') &&
-        !part.startsWith('Tel') &&
-        !part.startsWith('Ref') &&
-        !part.startsWith('Date') &&
-        !part.startsWith('Total')
+        !stopWords.test(part)
       ) {
         seen.add(part);
         products.push({
@@ -707,6 +729,17 @@ export async function parseAnyPdfCatalog(filePath, originalName, directText = ''
     case 'Fenner':
       mainCategory = 'Bush Pulleys & Couplings';
       extractedProducts = extractFennerProducts(rawText, standardDiscount);
+      break;
+    case 'PIX':
+      mainCategory = 'Power Transmission Belts';
+      extractedProducts = extractFennerProducts(rawText, standardDiscount).map((p) => ({
+        ...p,
+        partNumber: p.partNumber.replace(/^Fenner\s+/i, ''),
+        name: p.name.replace(/^JK Fenner\s+/i, 'PIX '),
+        brand: 'PIX',
+        categoryName: 'Power Transmission Belts',
+        specifications: p.specifications.replace(/JK Fenner/gi, 'PIX Transmissions'),
+      }));
       break;
     case 'Siemens':
     case 'ABB':

@@ -133,4 +133,12 @@ describe('Backend API Endpoints', () => {
     assert.strictEqual(adminRes.status, 403);
     assert.strictEqual(adminRes.body.success, false);
   });
+
+  it('GET /api/v1/pdf-catalog?brand=NonExistentBrand should return 0 products without fallback', async () => {
+    const res = await request(app).get('/api/v1/pdf-catalog?brand=NonExistentBrand999');
+    assert.strictEqual(res.status, 200);
+    assert.strictEqual(res.body.success, true);
+    assert.strictEqual(res.body.data.totalProducts, 0);
+    assert.deepStrictEqual(res.body.data.categories, []);
+  });
 });

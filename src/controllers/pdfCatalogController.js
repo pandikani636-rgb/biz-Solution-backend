@@ -920,15 +920,46 @@ export const getPublicPdfCatalog = async (req, res, next) => {
       fileName: /\.pdf$/i,
     };
 
-    // Fetch all available admin-uploaded public PDF catalogs first
-    const allPublicCatalogs = await PdfCatalog.find(baseFilter).sort({ createdAt: -1 }).lean();
+    // Fetch lightweight metadata for all available admin-uploaded public PDF catalogs
+    const allPublicCatalogs = await PdfCatalog.find(baseFilter)
+      .select('-categories')
+      .sort({ totalProducts: -1, createdAt: -1 })
+      .lean();
 
     const catalogFilter = { ...baseFilter };
     if (catalogId && catalogId !== 'all') {
       catalogFilter._id = catalogId;
+    } else if (brand && brand !== 'ALL') {
+      const bLower = brand.toLowerCase().trim();
+      const matchedIds = allPublicCatalogs
+        .filter(
+          (c) =>
+            (c.brand && (c.brand.toLowerCase() === bLower || c.brand.toLowerCase().includes(bLower) || bLower.includes(c.brand.toLowerCase()))) ||
+            (c.categoryName && (c.categoryName.toLowerCase().includes(bLower) || bLower.includes(c.categoryName.toLowerCase()))) ||
+            (c.title && (c.title.toLowerCase().includes(bLower) || bLower.includes(c.title.toLowerCase()))) ||
+            (c.fileName && (c.fileName.toLowerCase().includes(bLower) || bLower.includes(c.fileName.toLowerCase())))
+        )
+        .map((c) => c._id);
+      if (matchedIds.length > 0) {
+        catalogFilter._id = { $in: matchedIds };
+      }
+    } else if (category && category !== 'ALL') {
+      const cLower = category.toLowerCase().trim();
+      const matchedIds = allPublicCatalogs
+        .filter(
+          (c) =>
+            (c.categoryName && (c.categoryName.toLowerCase().includes(cLower) || cLower.includes(c.categoryName.toLowerCase()))) ||
+            (c.title && (c.title.toLowerCase().includes(cLower) || cLower.includes(c.title.toLowerCase())))
+        )
+        .map((c) => c._id);
+      if (matchedIds.length > 0) {
+        catalogFilter._id = { $in: matchedIds };
+      }
     }
 
-    let activeCatalogs = await PdfCatalog.find(catalogFilter).sort({ createdAt: -1 }).lean();
+    let activeCatalogs = await PdfCatalog.find(catalogFilter)
+      .sort({ totalProducts: -1, createdAt: -1 })
+      .lean();
 
     // If a specific brand is queried, strictly filter to only matching uploaded brand catalogs
     if (brand && brand !== 'ALL' && activeCatalogs && activeCatalogs.length > 0) {
@@ -997,12 +1028,22 @@ export const getPublicPdfCatalog = async (req, res, next) => {
       });
     }
 
-    // Merge categories across all active catalogs
+    const isFilteredQuery = Boolean(
+      (catalogId && catalogId !== 'all') ||
+      (brand && brand !== 'ALL') ||
+      (category && category !== 'ALL') ||
+      subcategory ||
+      (search && search.trim())
+    );
+
+    // Merge categories across active catalogs (cap per-catalog preview in unfiltered ALL view to stay under serverless payload limits)
     const categoryMap = new Map();
+    const PER_CATALOG_PREVIEW_LIMIT = 80;
 
     for (const catalog of activeCatalogs) {
-      const effectivePdfUrl = catalog.fileUrl || '';
+      let catalogAdded = 0;
       for (const cat of catalog.categories || []) {
+        if (!isFilteredQuery && catalogAdded >= PER_CATALOG_PREVIEW_LIMIT) break;
         const catKey = (cat.name || '').trim().toLowerCase();
         if (!catKey) continue;
 
@@ -1023,6 +1064,7 @@ export const getPublicPdfCatalog = async (req, res, next) => {
         }
 
         for (const sub of cat.subcategories || []) {
+          if (!isFilteredQuery && catalogAdded >= PER_CATALOG_PREVIEW_LIMIT) break;
           const subKey = (sub.name || '').trim().toLowerCase();
           if (!subKey) continue;
 
@@ -1043,15 +1085,31 @@ export const getPublicPdfCatalog = async (req, res, next) => {
             mergedSub.image = sub.image;
           }
 
+          const isMegaCatalog = (catalog.totalProducts || 0) > 4000;
           for (const prod of sub.products || []) {
-            mergedSub.products.push({
-              ...(prod.toObject ? prod.toObject() : prod),
-              categoryName: prod.categoryName || cat.name,
-              subcategoryName: prod.subcategoryName || sub.name,
+            if (!isFilteredQuery && catalogAdded >= PER_CATALOG_PREVIEW_LIMIT) break;
+            const compactProd = {
+              partNumber: prod.partNumber,
+              name: prod.name,
+              mrp: prod.mrp,
+              wholesalePrice: prod.wholesalePrice,
               catalogId: catalog._id,
-              catalogTitle: catalog.title,
-              pdfUrl: effectivePdfUrl,
-            });
+            };
+            const effBrand = prod.brand || catalog.brand || '';
+            if (effBrand && effBrand !== catalog.brand) compactProd.brand = effBrand;
+            const effSec = prod.section || prod.subcategoryName || sub.name;
+            if (effSec && effSec !== sub.name) compactProd.section = effSec;
+            const effCat = prod.categoryName || cat.name;
+            if (effCat && effCat !== cat.name) compactProd.categoryName = effCat;
+            const effDisc = prod.discountPercentage ?? catalog.discountPercentage ?? 48;
+            if (effDisc !== catalog.discountPercentage) compactProd.discountPercentage = effDisc;
+            if (prod.image && prod.image !== sub.image) compactProd.image = prod.image;
+            if (!isMegaCatalog) {
+              if (prod.dimensions) compactProd.dimensions = prod.dimensions;
+              if (prod.specifications) compactProd.specifications = prod.specifications;
+            }
+            mergedSub.products.push(compactProd);
+            catalogAdded++;
           }
         }
       }
