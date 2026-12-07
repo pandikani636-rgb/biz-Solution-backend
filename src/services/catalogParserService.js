@@ -279,39 +279,102 @@ export function extractFennerProducts(text, standardDiscount = 25) {
   const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const seen = new Set();
 
-  for (const line of lines) {
-    const m = line.match(/^([A-Z0-9\/\.\-]+(?:\s+[A-Z0-9]+)?)\s+(\d+)(?:\s+(\d+))?$/i);
-    if (m) {
-      const part = m[1].trim();
-      const mrp = parseFloat(m[2]);
-      const wholesale = m[3] ? parseFloat(m[3]) : Math.round(mrp * (1 - standardDiscount / 100));
-      if (part && mrp > 0 && !seen.has(part) && part.length >= 2 && !part.startsWith('Price') && !part.startsWith('MONEY') && !part.startsWith('Tel')) {
-        seen.add(part);
-        let subcat = 'JK Fenner Industrial Belts & Pulleys';
-        let img = SECTION_IMAGES['section-b'];
-        if (/^A\d+/.test(part)) { subcat = 'Classical Wrapped Belts (Section A)'; img = SECTION_IMAGES['section-a']; }
-        else if (/^B\d+/.test(part)) { subcat = 'Classical Wrapped Belts (Section B)'; img = SECTION_IMAGES['section-b']; }
-        else if (/^C\d+/.test(part)) { subcat = 'Classical Wrapped Belts (Section C)'; img = SECTION_IMAGES['section-c']; }
-        else if (/^D\d+/.test(part)) { subcat = 'Heavy Duty Belts (Section D)'; img = SECTION_IMAGES['section-d']; }
-        else if (part.includes('SPA') || part.includes('SPB') || part.includes('SPC')) { subcat = 'Space-Saver Wedge Belts (SPZ/SPA/SPB/SPC)'; img = SECTION_IMAGES['section-wedge']; }
-        else if (part.includes('Bush') || part.includes('Pulley')) { subcat = 'Taper Lock Pulleys & Bushes'; img = SECTION_IMAGES['pulley-taper-bush']; }
+  const skipLineRegex =
+    /^(Price List|15th April|\+91|MONEY|Gain more|V-Belts|.*JK Transpower|all general|satisfactory|selection|different|l\s|120"|Minimum|Note:|Local Taxes|All prices|HSN Code|Apple Enterprise|PADDY|RUBBER|Ahmedabad:|Bangalore:|Indore:|Jaipur:|Kanpur:|Kochi:|Kolkata:|Ludhiana:|Madurai:|Navi Mumbai:|New Delhi:|Hyderabad:|BRANCHES:|Corporate|Khivraj|480,|Tel:|Email:|Web:|Registered|3,|Kochadai|Fax:|APRIL\/|--\s*\d+\s+of\s+\d+\s*--|0$)/i;
 
-        products.push({
-          partNumber: `Fenner ${part}`,
-          name: `JK Fenner ${part} Industrial Transmission Item`,
-          brand: 'JK Fenner',
-          categoryName: 'Bush Pulleys & Couplings',
-          subcategoryName: subcat,
-          section: subcat,
-          dimensions: `Fenner Specification ${part}`,
-          mrp,
-          discountPercentage: standardDiscount,
-          wholesalePrice: wholesale,
-          image: img,
-          specifications: `JK Fenner High Torque Power Transmission Component • Part: ${part}`,
-          inStock: true,
-        });
+  const classifyFennerItem = (part) => {
+    if (/^AX\d/i.test(part)) return { subcat: 'Raw Edge Cogged Belts (AX Section)', catName: 'Power Transmission Belts', img: SECTION_IMAGES['section-a'] };
+    if (/^BX\d/i.test(part)) return { subcat: 'Raw Edge Cogged Belts (BX Section)', catName: 'Power Transmission Belts', img: SECTION_IMAGES['section-b'] };
+    if (/^CX\d/i.test(part)) return { subcat: 'Raw Edge Cogged Belts (CX Section)', catName: 'Power Transmission Belts', img: SECTION_IMAGES['section-c'] };
+    if (/^A\d/i.test(part)) return { subcat: 'Classical Wrapped V-Belts (Section A)', catName: 'Power Transmission Belts', img: SECTION_IMAGES['section-a'] };
+    if (/^B\d/i.test(part)) return { subcat: 'Classical Wrapped V-Belts (Section B)', catName: 'Power Transmission Belts', img: SECTION_IMAGES['section-b'] };
+    if (/^C\d/i.test(part)) return { subcat: 'Classical Wrapped V-Belts (Section C)', catName: 'Power Transmission Belts', img: SECTION_IMAGES['section-c'] };
+    if (/^D\d/i.test(part)) return { subcat: 'Heavy Duty Wrapped V-Belts (Section D)', catName: 'Power Transmission Belts', img: SECTION_IMAGES['section-d'] };
+    if (/^E\d/i.test(part)) return { subcat: 'Giant Drive Wrapped V-Belts (Section E)', catName: 'Power Transmission Belts', img: SECTION_IMAGES['section-e'] };
+    if (/^SPZX/i.test(part)) return { subcat: 'Cogged Narrow Wedge Belts (SPZX)', catName: 'Power Transmission Belts', img: SECTION_IMAGES['section-wedge'] };
+    if (/^SPAX/i.test(part)) return { subcat: 'Cogged Narrow Wedge Belts (SPAX)', catName: 'Power Transmission Belts', img: SECTION_IMAGES['section-wedge'] };
+    if (/^SPBX/i.test(part)) return { subcat: 'Cogged Narrow Wedge Belts (SPBX)', catName: 'Power Transmission Belts', img: SECTION_IMAGES['section-wedge'] };
+    if (/^SPCX/i.test(part)) return { subcat: 'Cogged Narrow Wedge Belts (SPCX)', catName: 'Power Transmission Belts', img: SECTION_IMAGES['section-wedge'] };
+    if (/^SPZ/i.test(part)) return { subcat: 'Space-Saver Wedge Belts (SPZ)', catName: 'Power Transmission Belts', img: SECTION_IMAGES['section-wedge'] };
+    if (/^SPA/i.test(part)) return { subcat: 'Space-Saver Wedge Belts (SPA)', catName: 'Power Transmission Belts', img: SECTION_IMAGES['section-wedge'] };
+    if (/^SPB/i.test(part)) return { subcat: 'Space-Saver Wedge Belts (SPB)', catName: 'Power Transmission Belts', img: SECTION_IMAGES['section-wedge'] };
+    if (/^SPC/i.test(part)) return { subcat: 'Space-Saver Wedge Belts (SPC)', catName: 'Power Transmission Belts', img: SECTION_IMAGES['section-wedge'] };
+    if (/^(3VX|5VX)/i.test(part)) return { subcat: 'Cogged Deep Wedge Belts (3VX / 5VX)', catName: 'Power Transmission Belts', img: SECTION_IMAGES['section-heavy'] };
+    if (/^(3V|5V|8V)/i.test(part)) return { subcat: 'Heavy Deep Wedge Belts (3V / 5V / 8V)', catName: 'Power Transmission Belts', img: SECTION_IMAGES['section-heavy'] };
+    if (/^(AA|BB|CC)/i.test(part)) return { subcat: 'Hexagonal Double V-Belts (AA / BB / CC)', catName: 'Power Transmission Belts', img: SECTION_IMAGES['section-b'] };
+    if (/^(PJ|PK|PL|PM)\b/i.test(part)) return { subcat: 'Poly-V Multi-Ribbed Belts (PJ / PK / PL / PM)', catName: 'Power Transmission Belts', img: SECTION_IMAGES['section-wedge'] };
+    if (/^(11A|13A|15A|17A|20A|MX|TX)/i.test(part)) return { subcat: 'Automotive & Timing Raw Edge Belts', catName: 'Power Transmission Belts', img: SECTION_IMAGES['section-a'] };
+    if (/^\d{4}$/i.test(part)) return { subcat: 'FHP Fractional Horsepower Belts', catName: 'Power Transmission Belts', img: SECTION_IMAGES['section-a'] };
+    if (/^(Q|R|\d+X)/i.test(part)) return { subcat: 'Variable Speed & Special Transmission Belts', catName: 'Power Transmission Belts', img: SECTION_IMAGES['section-b'] };
+    if (/bush|pulley|f80|hrc|^\d{3}\s*x\s*\d/i.test(part)) return { subcat: 'Taper Lock Pulleys, Bushes & Couplings', catName: 'Bush Pulleys & Couplings', img: SECTION_IMAGES['pulley-taper-bush'] };
+    return { subcat: 'JK Fenner Industrial Belts & Drives', catName: 'Power Transmission Belts', img: SECTION_IMAGES['section-b'] };
+  };
+
+  for (const line of lines) {
+    if (skipLineRegex.test(line)) continue;
+
+    let part = '';
+    let dims = '';
+    let mrp = 0;
+
+    // 1) 8V multi-column: "8V1000 25N-2540 100.0 2540 4199"
+    const m8v = line.match(/^(8V\d+(?:\.\d+)?)\s+(\S+)\s+[\d.]+\s+([\d.]+)\s+(\d+(?:\.\d+)?)$/i);
+    if (m8v) {
+      part = m8v[1].toUpperCase();
+      dims = `${m8v[2]} • Length ${m8v[3]} mm`;
+      mrp = parseFloat(m8v[4]);
+    }
+
+    // 2) 3-token classical / raw-edge cogged belt: "A18 493 219" (Code, Pitch Length mm, MRP)
+    if (!part) {
+      const m3 = line.match(/^([ABCDE]X?\d+(?:\.\d+)?)\s+(\d{3,5})\s+(\d+(?:\.\d+)?)$/i);
+      if (m3) {
+        part = m3[1].toUpperCase();
+        dims = `Pitch Length: ${m3[2]} mm`;
+        mrp = parseFloat(m3[3]);
       }
+    }
+
+    // 3) Space-separated belt code + MRP: "SPA 1450 626", "SPC 2000 2088", "PJ 483 35", "PL 1270 218"
+    if (!part) {
+      const mSp = line.match(/^((?:SP[ABCZ]X?|P[JKLM]|3VX?|5VX?|8V|[ABCDE]X?)\s+\d+(?:\.\d+)?)\s+(\d+(?:\.\d+)?)$/i);
+      if (mSp) {
+        part = mSp[1].replace(/\s+/g, ' ').toUpperCase();
+        dims = `JK Fenner ${part}`;
+        mrp = parseFloat(mSp[2]);
+      }
+    }
+
+    // 4) Single-token code + MRP: "SPZ600 239", "3VX200 208.00", "2170 95", "11A1092 454", "Q1140REL 845"
+    if (!part) {
+      const m2 = line.match(/^([A-Z0-9][A-Z0-9\.\-\/]{1,20})\s+(\d+(?:\.\d+)?)$/i);
+      if (m2) {
+        part = m2[1].toUpperCase();
+        dims = `JK Fenner Specification ${part}`;
+        mrp = parseFloat(m2[2]);
+      }
+    }
+
+    if (part && mrp > 0 && !seen.has(part)) {
+      seen.add(part);
+      const { subcat, catName, img } = classifyFennerItem(part);
+      const wholesale = Math.round(mrp * (1 - standardDiscount / 100));
+
+      products.push({
+        partNumber: `Fenner ${part}`,
+        name: `JK Fenner ${part} (${subcat})`,
+        brand: 'JK Fenner',
+        categoryName: catName,
+        subcategoryName: subcat,
+        section: subcat,
+        dimensions: dims,
+        mrp,
+        discountPercentage: standardDiscount,
+        wholesalePrice: wholesale,
+        image: img,
+        specifications: `JK Fenner Official Price List • ${subcat} • ${dims}`,
+        inStock: true,
+      });
     }
   }
   return products;

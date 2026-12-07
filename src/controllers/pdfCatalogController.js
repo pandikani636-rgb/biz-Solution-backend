@@ -964,7 +964,7 @@ export const getPublicPdfCatalog = async (req, res, next) => {
       );
     }
 
-    // Prepare catalog summary list for the frontend from admin-uploaded public PDFs only
+    // Prepare lightweight catalog summary list for the frontend from admin-uploaded public PDFs only
     const catalogSummaries = allPublicCatalogs.map((c) => ({
       _id: c._id,
       title: c.title,
@@ -978,7 +978,6 @@ export const getPublicPdfCatalog = async (req, res, next) => {
       totalProducts: c.totalProducts || 0,
       createdAt: c.createdAt,
       isActive: c.isActive,
-      categories: c.categories,
     }));
 
     if (!activeCatalogs || activeCatalogs.length === 0) {
