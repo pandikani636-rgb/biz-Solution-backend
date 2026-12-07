@@ -1,5 +1,7 @@
 import jwt from 'jsonwebtoken';
 import { User } from '../models/User.js';
+import { ROLES } from '../config/constants.js';
+import { isAuthorizedAdminEmail } from '../config/ensureAdmin.js';
 
 export const authenticate = async (req, res, next) => {
   try {
@@ -35,6 +37,11 @@ export const authenticate = async (req, res, next) => {
       });
     }
 
+    // Only the designated admin email may hold elevated admin/staff privileges
+    if ((user.role === ROLES.ADMIN || user.role === ROLES.STAFF) && !isAuthorizedAdminEmail(user.email)) {
+      user.role = ROLES.CUSTOMER;
+    }
+
     req.user = user;
     next();
   } catch (error) {
@@ -55,6 +62,15 @@ export const authorize = (...roles) => {
       return res.status(403).json({
         success: false,
         message: 'Forbidden. You do not have permission to perform this action.',
+      });
+    }
+    if (
+      (req.user.role === ROLES.ADMIN || req.user.role === ROLES.STAFF) &&
+      !isAuthorizedAdminEmail(req.user.email)
+    ) {
+      return res.status(403).json({
+        success: false,
+        message: 'Forbidden. Only the authorized administrator account can access this resource.',
       });
     }
     next();

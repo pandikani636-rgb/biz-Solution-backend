@@ -98,14 +98,39 @@ describe('Backend API Endpoints', () => {
     assert.strictEqual(res.body.success, false);
   });
 
-  it('POST /api/v1/auth/login with valid admin credentials should succeed', async () => {
+  it('POST /api/v1/auth/login with valid admin credentials should succeed and allow admin access', async () => {
     const res = await request(app)
       .post('/api/v1/auth/login')
-      .send({ email: 'balumuniandassociates@gmail.com', password: 'balumuni$987654' });
+      .send({ email: '  BalumuniAndAssociates@gmail.com ', password: 'balumuni$987654' });
 
     assert.strictEqual(res.status, 200);
     assert.strictEqual(res.body.success, true);
     assert.strictEqual(res.body.user.role, 'admin');
+    assert.strictEqual(res.body.user.email, 'balumuniandassociates@gmail.com');
     assert.ok(res.body.token);
+
+    const adminRes = await request(app)
+      .get('/api/v1/stats/overview')
+      .set('Authorization', `Bearer ${res.body.token}`);
+
+    assert.strictEqual(adminRes.status, 200);
+    assert.strictEqual(adminRes.body.success, true);
+  });
+
+  it('Non-admin customer credentials should not enter admin endpoints', async () => {
+    const customerEmail = `nonadmin_${Date.now()}@example.com`;
+    const regRes = await request(app)
+      .post('/api/v1/auth/register')
+      .send({ name: 'Regular Customer', email: customerEmail, password: 'Password123!' });
+
+    assert.strictEqual(regRes.status, 201);
+    assert.strictEqual(regRes.body.user.role, 'customer');
+
+    const adminRes = await request(app)
+      .get('/api/v1/stats/overview')
+      .set('Authorization', `Bearer ${regRes.body.token}`);
+
+    assert.strictEqual(adminRes.status, 403);
+    assert.strictEqual(adminRes.body.success, false);
   });
 });

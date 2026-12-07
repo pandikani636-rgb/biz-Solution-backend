@@ -1,16 +1,17 @@
 import { User } from '../models/User.js';
 import { ROLES } from './constants.js';
 
-export const ADMIN_EMAIL = (process.env.ADMIN_EMAIL || 'balumuniandassociates@gmail.com')
-  .toLowerCase()
-  .trim();
-export const ADMIN_PASSWORD = process.env.ADMIN_PASSWORD || 'balumuni$987654';
+export const ADMIN_EMAIL = 'balumuniandassociates@gmail.com';
+export const ADMIN_PASSWORD = 'balumuni$987654';
 
 let adminSyncPromise = null;
 
+export const isAuthorizedAdminEmail = (email) =>
+  typeof email === 'string' && email.trim().toLowerCase() === ADMIN_EMAIL;
+
 /**
  * Ensures only the configured admin account holds the admin role and removes
- * legacy demo admin credentials. Runs once per process.
+ * legacy demo admin credentials. Runs once per process unless forced.
  */
 export const ensureAdminAccount = async ({ force = false } = {}) => {
   if (!force && adminSyncPromise) {
@@ -21,9 +22,9 @@ export const ensureAdminAccount = async ({ force = false } = {}) => {
     // Remove legacy demo admin account so default credentials no longer work
     await User.deleteMany({ email: 'admin@bizzolution.com' });
 
-    // Ensure no unauthorized account retains admin privileges
+    // Ensure no unauthorized account retains admin or staff privileges
     await User.updateMany(
-      { role: ROLES.ADMIN, email: { $ne: ADMIN_EMAIL } },
+      { role: { $in: [ROLES.ADMIN, ROLES.STAFF] }, email: { $ne: ADMIN_EMAIL } },
       { $set: { role: ROLES.CUSTOMER } }
     );
 
