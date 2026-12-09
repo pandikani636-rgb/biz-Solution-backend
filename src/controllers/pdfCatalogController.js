@@ -36,6 +36,16 @@ if (typeof process !== 'undefined' && process.env) {
 // Memory cache for image searches
 const imageSearchCache = new Map();
 
+// UpdatedAt-validated in-memory cache for full PdfCatalog documents so multi-page & search requests respond in milliseconds
+const catalogDocCache = new Map();
+const invalidateCatalogCache = (id) => {
+  if (id) {
+    catalogDocCache.delete(String(id));
+  } else {
+    catalogDocCache.clear();
+  }
+};
+
 // Verified authentic industrial images map by category and product type
 const verifiedIndustrialImages = {
   // PIX & Classical V-Belts
@@ -853,6 +863,7 @@ export const reprocessPdfCatalog = async (req, res, next) => {
     }
     catalog.isActive = true;
     await catalog.save();
+    invalidateCatalogCache(catalog._id);
 
     res.json({
       success: true,
@@ -874,6 +885,7 @@ export const togglePdfCatalogActive = async (req, res, next) => {
 
     catalog.isActive = !catalog.isActive;
     await catalog.save();
+    invalidateCatalogCache(catalog._id);
 
     res.json({
       success: true,
@@ -899,6 +911,7 @@ export const togglePdfCatalogAdminOnly = async (req, res, next) => {
       catalog.fileType = 'catalog';
     }
     await catalog.save();
+    invalidateCatalogCache(catalog._id);
 
     res.json({
       success: true,
@@ -1101,6 +1114,7 @@ export const getPublicPdfCatalog = async (req, res, next) => {
     const reqPageNum = Math.max(1, parseInt(page, 10) || 1);
     const reqPageLimit = Math.max(1, parseInt(limit, 10) || 3000);
     let prunedPriorCount = 0;
+    const neededRanges = [];
 
     if (willPaginateUnfiltered && allPublicCatalogs.length > 0) {
       const startIdx = (reqPageNum - 1) * reqPageLimit;
@@ -1121,6 +1135,11 @@ export const getPublicPdfCatalog = async (req, res, next) => {
             firstNeededStarted = true;
           }
           neededIds.push(c._id);
+          neededRanges.push({
+            summary: c,
+            catSkip: Math.max(0, startIdx - cStart),
+            catLimit: Math.min(cEnd, endIdx) - Math.max(cStart, startIdx),
+          });
         }
       }
 
@@ -1129,9 +1148,302 @@ export const getPublicPdfCatalog = async (req, res, next) => {
       }
     }
 
-    let activeCatalogs = await PdfCatalog.find(catalogFilter)
-      .sort({ totalProducts: -1, createdAt: -1 })
-      .lean();
+    let activeCatalogs = [];
+    const summaryUpdatedMap = new Map(
+      allPublicCatalogs.map((c) => [String(c._id), c.updatedAt ? new Date(c.updatedAt).getTime() : 0])
+    );
+
+    const mergeIntoCategoryTree = (catalogsList) => {
+      const categoryMap = new Map();
+
+      for (const catalog of catalogsList) {
+        for (const cat of catalog.categories || []) {
+          const catKey = (cat.name || '').trim().toLowerCase();
+          if (!catKey) continue;
+
+          if (!categoryMap.has(catKey)) {
+            categoryMap.set(catKey, {
+              _id: cat._id,
+              name: cat.name,
+              description: cat.description || '',
+              image: cat.image || '',
+              subcategories: [],
+              _subMap: new Map(),
+            });
+          }
+
+          const mergedCat = categoryMap.get(catKey);
+          if (!mergedCat.image && cat.image) {
+            mergedCat.image = cat.image;
+          }
+
+          for (const sub of cat.subcategories || []) {
+            const subKey = (sub.name || '').trim().toLowerCase();
+            if (!subKey) continue;
+
+            if (!mergedCat._subMap.has(subKey)) {
+              const subObj = {
+                _id: sub._id,
+                name: sub.name,
+                description: sub.description || '',
+                image: sub.image || '',
+                products: [],
+              };
+              mergedCat._subMap.set(subKey, subObj);
+              mergedCat.subcategories.push(subObj);
+            }
+
+            const mergedSub = mergedCat._subMap.get(subKey);
+            if (!mergedSub.image && sub.image) {
+              mergedSub.image = sub.image;
+            }
+
+            for (const prod of sub.products || []) {
+              const compactProd = {
+                partNumber: prod.partNumber,
+                name: prod.name,
+                mrp: prod.mrp,
+                wholesalePrice: prod.wholesalePrice,
+                catalogId: prod.catalogId || catalog._id,
+              };
+              const effBrand = prod.brand || catalog.brand || '';
+              if (effBrand) compactProd.brand = effBrand;
+              const effSec = prod.section || prod.subcategoryName || sub.name;
+              if (effSec && effSec !== sub.name) compactProd.section = effSec;
+              const effCat = prod.categoryName || cat.name;
+              if (effCat && effCat !== cat.name) compactProd.categoryName = effCat;
+              const effDisc = prod.discountPercentage ?? catalog.discountPercentage ?? 48;
+              if (effDisc !== catalog.discountPercentage) compactProd.discountPercentage = effDisc;
+              if (prod.image && prod.image !== sub.image) compactProd.image = prod.image;
+              if (prod.dimensions) compactProd.dimensions = prod.dimensions;
+              if (prod.specifications) compactProd.specifications = prod.specifications;
+              mergedSub.products.push(compactProd);
+            }
+          }
+        }
+      }
+
+      return Array.from(categoryMap.values()).map(({ _subMap, ...rest }) => rest);
+    };
+
+    const sliceCatalogSubtree = (catalog, sliceStart, sliceEnd, initialCursor = 0) => {
+      let cursor = initialCursor;
+      let count = 0;
+      const slicedCats = [];
+      for (const cat of catalog.categories || []) {
+        if (!(cat.name || '').trim()) continue;
+        const slicedSubs = [];
+        for (const sub of cat.subcategories || []) {
+          if (!(sub.name || '').trim()) continue;
+          const prods = sub.products || [];
+          const subStart = cursor;
+          const subEnd = cursor + prods.length;
+          cursor = subEnd;
+          if (subEnd <= sliceStart || subStart >= sliceEnd) continue;
+          const subSlice = prods.slice(
+            Math.max(0, sliceStart - subStart),
+            Math.min(prods.length, sliceEnd - subStart)
+          );
+          if (subSlice.length > 0) {
+            count += subSlice.length;
+            slicedSubs.push({ ...sub, products: subSlice });
+          }
+        }
+        if (slicedSubs.length > 0) slicedCats.push({ ...cat, subcategories: slicedSubs });
+      }
+      return { slicedCats, collected: count, nextCursor: cursor };
+    };
+
+    const sendUnfilteredPaginated = (slicedCatalogs, collectedCount) => {
+      const totalProductsCount = totalAllSummaryProducts;
+      const pageNum = reqPageNum;
+      const pageLimit = reqPageLimit;
+      const totalPages = totalProductsCount > 0 ? Math.ceil(totalProductsCount / pageLimit) : 1;
+      const hasMore = (pageNum - 1) * pageLimit + pageLimit < totalProductsCount;
+      const paginatedCategories = mergeIntoCategoryTree(slicedCatalogs);
+      const primaryCatalog = slicedCatalogs[0] || activeCatalogs[0] || allPublicCatalogs[0];
+      const consolidatedTitle =
+        allPublicCatalogs.length > 1
+          ? `All Industrial Catalogs (${allPublicCatalogs.length} Active Catalogs)`
+          : primaryCatalog.title;
+      const consolidatedFileName =
+        allPublicCatalogs.length > 1 ? 'Multiple-Industrial-Catalogs.pdf' : primaryCatalog.fileName;
+
+      return res.json({
+        success: true,
+        data: {
+          _id: primaryCatalog._id,
+          title: consolidatedTitle,
+          fileName: consolidatedFileName,
+          fileUrl: primaryCatalog.fileUrl || '',
+          brand: primaryCatalog.brand || '',
+          categoryName: primaryCatalog.categoryName || '',
+          discountPercentage: primaryCatalog.discountPercentage ?? 48,
+          updatedAt: primaryCatalog.updatedAt,
+          totalCategories: paginatedCategories.length,
+          totalProducts: totalProductsCount,
+          returnedProducts: collectedCount,
+          matchedCatalogCount: allPublicCatalogs.length,
+          matchedCatalogIds: allPublicCatalogs.map((c) => c._id),
+          pdfFound: true,
+          categories: paginatedCategories,
+          catalogs: catalogSummaries,
+          pagination: {
+            page: pageNum,
+            limit: pageLimit,
+            totalProducts: totalProductsCount,
+            totalPages,
+            hasMore,
+          },
+        },
+      });
+    };
+
+    // Fast path: for unfiltered paginated requests where a target catalog is not yet in RAM cache,
+    // slice directly on MongoDB via compact grouped aggregation instead of pulling 5MB full docs
+    const canUseAggSlice =
+      willPaginateUnfiltered &&
+      neededRanges.length > 0 &&
+      neededRanges.some((nr) => {
+        const cached = catalogDocCache.get(String(nr.summary._id));
+        const liveUpdated = summaryUpdatedMap.get(String(nr.summary._id)) || 0;
+        return !cached || cached.updatedAtMs !== liveUpdated;
+      });
+
+    if (canUseAggSlice) {
+      const slicedCatalogs = [];
+      let collected = 0;
+
+      for (const { summary: c, catSkip, catLimit } of neededRanges) {
+        const idStr = String(c._id);
+        const liveUpdated = summaryUpdatedMap.get(idStr) || 0;
+        const cached = catalogDocCache.get(idStr);
+
+        if (cached && cached.updatedAtMs === liveUpdated) {
+          const { slicedCats, collected: cCount } = sliceCatalogSubtree(cached.doc, catSkip, catSkip + catLimit);
+          collected += cCount;
+          if (slicedCats.length > 0) slicedCatalogs.push({ ...cached.doc, categories: slicedCats });
+          continue;
+        }
+
+        const groups = await PdfCatalog.aggregate([
+          { $match: { _id: c._id } },
+          { $unwind: { path: '$categories', includeArrayIndex: 'catIdx' } },
+          { $unwind: { path: '$categories.subcategories', includeArrayIndex: 'subIdx' } },
+          { $unwind: { path: '$categories.subcategories.products', includeArrayIndex: 'prodIdx' } },
+          { $skip: catSkip },
+          { $limit: catLimit },
+          {
+            $group: {
+              _id: {
+                catIdx: '$catIdx',
+                catId: '$categories._id',
+                catName: '$categories.name',
+                catDesc: '$categories.description',
+                catImg: '$categories.image',
+                subIdx: '$subIdx',
+                subId: '$categories.subcategories._id',
+                subName: '$categories.subcategories.name',
+                subDesc: '$categories.subcategories.description',
+                subImg: '$categories.subcategories.image',
+              },
+              products: {
+                $push: {
+                  partNumber: '$categories.subcategories.products.partNumber',
+                  name: '$categories.subcategories.products.name',
+                  mrp: '$categories.subcategories.products.mrp',
+                  wholesalePrice: '$categories.subcategories.products.wholesalePrice',
+                  brand: '$categories.subcategories.products.brand',
+                  section: '$categories.subcategories.products.section',
+                  categoryName: '$categories.subcategories.products.categoryName',
+                  subcategoryName: '$categories.subcategories.products.subcategoryName',
+                  specifications: '$categories.subcategories.products.specifications',
+                  dimensions: '$categories.subcategories.products.dimensions',
+                  image: '$categories.subcategories.products.image',
+                  discountPercentage: '$categories.subcategories.products.discountPercentage',
+                  catalogId: '$_id',
+                },
+              },
+            },
+          },
+          { $sort: { '_id.catIdx': 1, '_id.subIdx': 1 } },
+        ]);
+
+        const catMap = new Map();
+        for (const g of groups) {
+          const { catIdx, catId, catName, catDesc, catImg, subId, subName, subDesc, subImg } = g._id;
+          if (!(catName || '').trim() || !(subName || '').trim()) continue;
+          if (!catMap.has(catIdx)) {
+            catMap.set(catIdx, { _id: catId, name: catName, description: catDesc || '', image: catImg || '', subcategories: [] });
+          }
+          collected += g.products.length;
+          catMap.get(catIdx).subcategories.push({
+            _id: subId,
+            name: subName,
+            description: subDesc || '',
+            image: subImg || '',
+            products: g.products,
+          });
+        }
+        const rebuiltCats = Array.from(catMap.values());
+        if (rebuiltCats.length > 0) {
+          slicedCatalogs.push({ ...c, categories: rebuiltCats });
+        }
+      }
+
+      return sendUnfilteredPaginated(slicedCatalogs, collected);
+    }
+
+    const resolveIdsForFilter = () => {
+      if (typeof catalogFilter._id === 'string' || (catalogFilter._id && catalogFilter._id._bsontype)) {
+        return [String(catalogFilter._id)];
+      }
+      if (catalogFilter._id && Array.isArray(catalogFilter._id.$in)) {
+        return catalogFilter._id.$in.map(String);
+      }
+      if (Object.keys(catalogFilter).length === Object.keys(baseFilter).length) {
+        return allPublicCatalogs.map((c) => String(c._id));
+      }
+      return null;
+    };
+
+    const targetIds = resolveIdsForFilter();
+    if (targetIds && targetIds.length > 0) {
+      const missingIds = [];
+      for (const tid of targetIds) {
+        if (!summaryUpdatedMap.has(tid)) continue;
+        const cached = catalogDocCache.get(tid);
+        const liveUpdatedAt = summaryUpdatedMap.get(tid);
+        if (cached && cached.updatedAtMs === liveUpdatedAt) {
+          activeCatalogs.push(cached.doc);
+        } else {
+          missingIds.push(tid);
+        }
+      }
+      if (missingIds.length > 0) {
+        const fetched = await PdfCatalog.find({ ...baseFilter, _id: { $in: missingIds } })
+          .sort({ totalProducts: -1, createdAt: -1 })
+          .lean();
+        for (const doc of fetched) {
+          const idStr = String(doc._id);
+          catalogDocCache.set(idStr, {
+            updatedAtMs: doc.updatedAt ? new Date(doc.updatedAt).getTime() : summaryUpdatedMap.get(idStr) || 0,
+            doc,
+          });
+          activeCatalogs.push(doc);
+        }
+      }
+      // Keep canonical sort order: totalProducts desc, createdAt desc
+      activeCatalogs.sort(
+        (a, b) =>
+          (b.totalProducts || 0) - (a.totalProducts || 0) ||
+          new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime()
+      );
+    } else {
+      activeCatalogs = await PdfCatalog.find(catalogFilter)
+        .sort({ totalProducts: -1, createdAt: -1 })
+        .lean();
+    }
 
     // Strictly verify brand filter
     if (brand && brand !== 'ALL' && activeCatalogs && activeCatalogs.length > 0) {
@@ -1187,84 +1499,28 @@ export const getPublicPdfCatalog = async (req, res, next) => {
       (search && search.trim())
     );
 
-    // Collect full categories across all matching catalogs (NO 80-item truncation!)
-    const categoryMap = new Map();
+    // For unfiltered paginated requests, slice in strict catalog order BEFORE merging categories so page boundaries never drift!
+    if (willPaginateUnfiltered) {
+      const startIndex = (reqPageNum - 1) * reqPageLimit;
+      const endIndex = startIndex + reqPageLimit;
+      let cursor = prunedPriorCount;
+      let collected = 0;
+      const slicedCatalogs = [];
 
-    for (const catalog of activeCatalogs) {
-      for (const cat of catalog.categories || []) {
-        const catKey = (cat.name || '').trim().toLowerCase();
-        if (!catKey) continue;
-
-        if (!categoryMap.has(catKey)) {
-          categoryMap.set(catKey, {
-            _id: cat._id,
-            name: cat.name,
-            description: cat.description || '',
-            image: cat.image || '',
-            subcategories: [],
-            _subMap: new Map(),
-          });
-        }
-
-        const mergedCat = categoryMap.get(catKey);
-        if (!mergedCat.image && cat.image) {
-          mergedCat.image = cat.image;
-        }
-
-        for (const sub of cat.subcategories || []) {
-          const subKey = (sub.name || '').trim().toLowerCase();
-          if (!subKey) continue;
-
-          if (!mergedCat._subMap.has(subKey)) {
-            const subObj = {
-              _id: sub._id,
-              name: sub.name,
-              description: sub.description || '',
-              image: sub.image || '',
-              products: [],
-            };
-            mergedCat._subMap.set(subKey, subObj);
-            mergedCat.subcategories.push(subObj);
-          }
-
-          const mergedSub = mergedCat._subMap.get(subKey);
-          if (!mergedSub.image && sub.image) {
-            mergedSub.image = sub.image;
-          }
-
-          const isMegaCatalog = (catalog.totalProducts || 0) > 4000;
-          for (const prod of sub.products || []) {
-            const compactProd = {
-              partNumber: prod.partNumber,
-              name: prod.name,
-              mrp: prod.mrp,
-              wholesalePrice: prod.wholesalePrice,
-              catalogId: catalog._id,
-            };
-            const effBrand = prod.brand || catalog.brand || '';
-            if (effBrand) compactProd.brand = effBrand;
-            const effSec = prod.section || prod.subcategoryName || sub.name;
-            if (effSec && effSec !== sub.name) compactProd.section = effSec;
-            const effCat = prod.categoryName || cat.name;
-            if (effCat && effCat !== cat.name) compactProd.categoryName = effCat;
-            const effDisc = prod.discountPercentage ?? catalog.discountPercentage ?? 48;
-            if (effDisc !== catalog.discountPercentage) compactProd.discountPercentage = effDisc;
-            if (prod.image && prod.image !== sub.image) compactProd.image = prod.image;
-            if (!isMegaCatalog) {
-              if (prod.dimensions) compactProd.dimensions = prod.dimensions;
-              if (prod.specifications) compactProd.specifications = prod.specifications;
-            }
-            mergedSub.products.push(compactProd);
-          }
+      for (const catalog of activeCatalogs) {
+        const { slicedCats, collected: cCount, nextCursor } = sliceCatalogSubtree(catalog, startIndex, endIndex, cursor);
+        cursor = nextCursor;
+        collected += cCount;
+        if (slicedCats.length > 0) {
+          slicedCatalogs.push({ ...catalog, categories: slicedCats });
         }
       }
+
+      return sendUnfilteredPaginated(slicedCatalogs, collected);
     }
 
-    // Convert map to clean array
-    let filteredCategories = Array.from(categoryMap.values()).map((cat) => {
-      const { _subMap, ...rest } = cat;
-      return rest;
-    });
+    // Collect full categories across all matching catalogs (NO 80-item truncation!)
+    let filteredCategories = mergeIntoCategoryTree(activeCatalogs);
 
     // If category matched at catalog level by keyword (and wasn't already narrowed by brand), keep matching categories if applicable
     if (category && category !== 'ALL' && categoryKeywords.size > 0 && activeCatalogs.length > 1) {
@@ -1283,32 +1539,43 @@ export const getPublicPdfCatalog = async (req, res, next) => {
     // Filter by subcategory if provided
     if (subcategory) {
       const sQuery = subcategory.toLowerCase().trim();
+      const sCompact = sQuery.replace(/\s+/g, '');
       filteredCategories = filteredCategories
         .map((cat) => ({
           ...cat,
-          subcategories: cat.subcategories.filter(
-            (s) =>
-              s.name.toLowerCase() === sQuery ||
-              s.name.toLowerCase().includes(sQuery)
-          ),
+          subcategories: cat.subcategories.filter((s) => {
+            const sn = s.name.toLowerCase();
+            return sn === sQuery || sn.includes(sQuery) || sn.replace(/\s+/g, '').includes(sCompact);
+          }),
         }))
         .filter((cat) => cat.subcategories.length > 0);
     }
 
-    // Filter by search query or brand across categories, subcategories and products
+    // Filter by search query or brand across categories, subcategories and products (space-insensitive!)
     const isBrandFilter = brand && brand !== 'ALL';
     if (search || isBrandFilter) {
       const q = (search || '').toLowerCase().trim();
+      const qCompact = q.replace(/\s+/g, '');
+      const qAlphaNum = q.replace(/[\s\-_]+/g, '');
       const qClean = q.replace(/s\b/gi, '');
       const tokens = q.split(/\s+/).filter((t) => t.length > 2);
       const b = isBrandFilter ? brand.toLowerCase().trim() : '';
+
+      const matchesQ = (val) => {
+        if (!val || !q) return false;
+        const lower = String(val).toLowerCase();
+        if (lower.includes(q)) return true;
+        if (qCompact && lower.replace(/\s+/g, '').includes(qCompact)) return true;
+        if (qAlphaNum.length >= 3 && lower.replace(/[\s\-_]+/g, '').includes(qAlphaNum)) return true;
+        return false;
+      };
 
       filteredCategories = filteredCategories
         .map((cat) => {
           const catNameLower = (cat.name || '').toLowerCase();
           const catMatches = Boolean(
             q && (
-              catNameLower.includes(q) ||
+              matchesQ(catNameLower) ||
               catNameLower.includes(qClean) ||
               q.includes(catNameLower) ||
               tokens.some((tok) => catNameLower.includes(tok))
@@ -1320,7 +1587,7 @@ export const getPublicPdfCatalog = async (req, res, next) => {
               const subNameLower = (sub.name || '').toLowerCase();
               const subMatches = Boolean(
                 q && (
-                  subNameLower.includes(q) ||
+                  matchesQ(subNameLower) ||
                   subNameLower.includes(qClean) ||
                   q.includes(subNameLower) ||
                   tokens.some((tok) => subNameLower.includes(tok))
@@ -1336,12 +1603,13 @@ export const getPublicPdfCatalog = async (req, res, next) => {
                 if (catMatches || subMatches) return true;
 
                 return (
-                  (p.partNumber && p.partNumber.toLowerCase().includes(q)) ||
-                  (p.name && p.name.toLowerCase().includes(q)) ||
-                  (p.brand && p.brand.toLowerCase().includes(q)) ||
-                  (p.specifications && p.specifications.toLowerCase().includes(q)) ||
-                  ((p.categoryName || cat.name) && (p.categoryName || cat.name).toLowerCase().includes(q)) ||
-                  ((p.subcategoryName || sub.name) && (p.subcategoryName || sub.name).toLowerCase().includes(q))
+                  matchesQ(p.partNumber) ||
+                  matchesQ(p.name) ||
+                  matchesQ(p.brand) ||
+                  matchesQ(p.dimensions) ||
+                  matchesQ(p.specifications) ||
+                  matchesQ(p.categoryName || cat.name) ||
+                  matchesQ(p.subcategoryName || sub.name)
                 );
               });
 
@@ -1355,14 +1623,12 @@ export const getPublicPdfCatalog = async (req, res, next) => {
     }
 
     // Count total matching products
-    let fetchedProductsCount = 0;
+    let totalProductsCount = 0;
     filteredCategories.forEach((c) => {
       c.subcategories?.forEach((s) => {
-        fetchedProductsCount += s.products?.length || 0;
+        totalProductsCount += s.products?.length || 0;
       });
     });
-
-    const totalProductsCount = willPaginateUnfiltered ? Math.max(totalAllSummaryProducts, fetchedProductsCount) : fetchedProductsCount;
 
     // Apply pagination when explicitly requested OR when unfiltered ALL exceeds safe serverless payload size (> 3500 products)
     const shouldPaginate =
@@ -1372,7 +1638,7 @@ export const getPublicPdfCatalog = async (req, res, next) => {
     const pageNum = reqPageNum;
     const pageLimit = reqPageLimit;
     let paginatedCategories = filteredCategories;
-    let returnedProductsCount = fetchedProductsCount;
+    let returnedProductsCount = totalProductsCount;
     let totalPages = 1;
     let hasMore = false;
 
@@ -1382,7 +1648,7 @@ export const getPublicPdfCatalog = async (req, res, next) => {
       const endIndex = startIndex + pageLimit;
       hasMore = endIndex < totalProductsCount;
 
-      let cursor = willPaginateUnfiltered ? prunedPriorCount : 0;
+      let cursor = 0;
       const slicedCats = [];
       let collected = 0;
 
@@ -1516,6 +1782,7 @@ export const deletePdfCatalog = async (req, res, next) => {
     }
 
     await catalog.deleteOne();
+    invalidateCatalogCache(req.params.id);
     res.json({ success: true, message: 'Catalog deleted successfully' });
   } catch (error) {
     next(error);
@@ -1594,6 +1861,7 @@ export const updatePdfCatalogDetails = async (req, res, next) => {
 
     catalog.title = title.trim();
     await catalog.save();
+    invalidateCatalogCache(catalog._id);
 
     res.json({ success: true, message: 'PDF details updated successfully.', data: catalog });
   } catch (error) {
@@ -1638,6 +1906,7 @@ export const updateCatalogDiscount = async (req, res, next) => {
     }
 
     await catalog.save();
+    invalidateCatalogCache(catalog._id);
 
     res.json({
       success: true,

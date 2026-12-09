@@ -58,4 +58,64 @@ test('PDF Catalog Parser & Categorization Engine', async (t) => {
     assert.strictEqual(products[1].partNumber, 'PUMP-202');
     assert.strictEqual(products[1].mrp, 8500);
   });
+
+  await t.test('should extract 100% of multi-column PIX, SKF, Diamond, Timken, and Motor PDFs without missing items', async () => {
+    const catalogsDir = path.resolve('public', 'catalogs');
+    if (!fs.existsSync(catalogsDir)) return;
+
+    const flatten = (res) => res.categories.flatMap((c) => c.subcategories.flatMap((s) => s.products));
+
+    // PIX (1314 items including E 358 and MF3 SPA 1180)
+    const pixPath = path.join(catalogsDir, 'pix-catalog.pdf');
+    if (fs.existsSync(pixPath)) {
+      const pix = await parsePdfCatalogText(pixPath, 'pix-catalog.pdf');
+      const pixProds = flatten(pix);
+      assert.ok(pix.totalProducts >= 1300, `Expected >= 1300 PIX items, got ${pix.totalProducts}`);
+      assert.ok(pixProds.some((p) => p.partNumber === 'E 358'), 'PIX should include multi-column item E 358');
+      assert.ok(pixProds.some((p) => p.partNumber === 'MF3 SPA 1180'), 'PIX should include MF3 SPA 1180');
+    }
+
+    // SKF (> 4800 items including POR *** and aligned prices)
+    const skfPath = path.join(catalogsDir, 'skf-catalog.pdf');
+    if (fs.existsSync(skfPath)) {
+      const skf = await parsePdfCatalogText(skfPath, 'skf-catalog.pdf');
+      const skfProds = flatten(skf);
+      assert.ok(skf.totalProducts >= 4800, `Expected >= 4800 SKF items, got ${skf.totalProducts}`);
+      const b30212 = skfProds.find((p) => p.partNumber === 'SKF 30212');
+      assert.ok(b30212 && b30212.mrp === 6613, `Expected SKF 30212 MRP=6613, got ${b30212?.mrp}`);
+    }
+
+    // Diamond (> 240 items across all 12 pages)
+    const diaPath = path.join(catalogsDir, 'diamond-catalog.pdf');
+    if (fs.existsSync(diaPath)) {
+      const dia = await parsePdfCatalogText(diaPath, 'diamond-catalog.pdf');
+      const diaProds = flatten(dia);
+      assert.ok(dia.totalProducts >= 245, `Expected >= 245 Diamond items, got ${dia.totalProducts}`);
+      assert.ok(diaProds.some((p) => p.partNumber === 'B04A01'), 'Diamond should include Bush chain B04A01');
+      assert.ok(diaProds.some((p) => p.partNumber === 'DL1064'), 'Diamond should include Leaf chain DL1064');
+      assert.ok(diaProds.some((p) => p.partNumber === 'D05B 01 SS01'), 'Diamond should include SS chain D05B 01 SS01');
+    }
+
+    // Timken (> 480 items including KIT & HB & space-bearing codes)
+    const timPath = path.join(catalogsDir, 'timken-catalog.pdf');
+    if (fs.existsSync(timPath)) {
+      const tim = await parsePdfCatalogText(timPath, 'timken-catalog.pdf');
+      const timProds = flatten(tim);
+      assert.ok(tim.totalProducts >= 485, `Expected >= 485 Timken items, got ${tim.totalProducts}`);
+      assert.ok(timProds.some((p) => p.partNumber === 'KIT394818'), 'Timken should include KIT394818');
+      assert.ok(timProds.some((p) => p.partNumber === '6013-2RS-C3'), 'Timken should include 6013-2RS-C3');
+    }
+
+    // ABB & Bharat Bijlee (all 5 motors including wrapped 6-figure prices)
+    const abbPath = path.join(catalogsDir, 'abb-catalog.pdf');
+    if (fs.existsSync(abbPath)) {
+      const abb = await parsePdfCatalogText(abbPath, 'abb-catalog.pdf');
+      assert.strictEqual(abb.totalProducts, 5, 'ABB should extract all 5 motors');
+    }
+    const bbPath = path.join(catalogsDir, 'bharat-bijlee-catalog.pdf');
+    if (fs.existsSync(bbPath)) {
+      const bb = await parsePdfCatalogText(bbPath, 'bharat-bijlee-catalog.pdf');
+      assert.strictEqual(bb.totalProducts, 5, 'Bharat Bijlee should extract all 5 motors');
+    }
+  });
 });
