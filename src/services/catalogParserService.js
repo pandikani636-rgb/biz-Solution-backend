@@ -448,10 +448,11 @@ export function extractNtnProducts(text, standardDiscount = 48) {
 // 7. SKF BEARINGS EXTRACTOR
 export function extractSkfProducts(text, standardDiscount = 10) {
   const products = [];
-  const pages = text.split(/--\s*\d+\s+of\s+68\s*--/);
+  const rawPages = String(text || '').split(/--\s*\d+\s+of\s+\d+\s*--/);
+  const pages = rawPages.length > 1 ? rawPages.slice(1) : rawPages;
   const seen = new Set();
 
-  for (let pIdx = 1; pIdx < pages.length; pIdx++) {
+  for (let pIdx = 0; pIdx < pages.length; pIdx++) {
     const pageText = pages[pIdx];
     const lines = pageText.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
     const parts = [];
@@ -524,6 +525,37 @@ export function extractSkfProducts(text, standardDiscount = 10) {
       }
     }
   }
+
+  // Fallback for single-line SKF tables (e.g. "6205-2RSH  520.00" or "6205-2RSH  Deep Groove  520")
+  if (products.length === 0) {
+    const lines = String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+    for (const line of lines) {
+      if (/^(page|skf|designation|product|mrp|note|total|edition)/i.test(line)) continue;
+      const m = line.match(/^([A-Z0-9][A-Z0-9\/\.\-\+]{2,24})\s+(?:.*?\s+)?(?:INR|Rs\.?|₹)?\s*([\d,]+(?:\.\d{1,2})?)\s*(?:\/-)?$/i);
+      if (m) {
+        const part = m[1].trim();
+        const price = parseFloat(m[2].replace(/,/g, ''));
+        if (part && price >= 20 && !seen.has(part)) {
+          seen.add(part);
+          products.push({
+            partNumber: `SKF ${part}`,
+            name: `SKF ${part} Industrial Bearing`,
+            brand: 'SKF',
+            categoryName: 'Industrial Bearings',
+            subcategoryName: 'SKF Explorer Industrial Bearings',
+            section: 'SKF Explorer Industrial Bearings',
+            dimensions: `SKF Designation ${part}`,
+            mrp: price,
+            discountPercentage: standardDiscount,
+            wholesalePrice: Math.round(price * (1 - standardDiscount / 100)),
+            image: SECTION_IMAGES['bearing-deep-groove'],
+            specifications: `SKF Authenticate QR Verified Precision Bearing • Designation: ${part}`,
+            inStock: true,
+          });
+        }
+      }
+    }
+  }
   return products;
 }
 
@@ -590,40 +622,111 @@ export function extractMotorsAndGears(text, brand, standardDiscount = 48) {
 // 9. GENERIC TABULAR FALLBACK EXTRACTOR FOR ANY USER-UPLOADED PDF
 export function extractGenericTabularProducts(text, brand, standardDiscount = 48, originalName = 'Catalog.pdf') {
   const products = [];
-  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const lines = String(text || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const seen = new Set();
-  const rowRegex = /\b([A-Z0-9\/\.\-]+(?:[\s\-][A-Z0-9\/\.\-]+)?)\s+(?:INR|Rs\.?|₹)?\s*([\d,]+(?:\.\d{2})?)\b/gi;
-  const stopWords = /^(page|tel|ref|date|total|gst|taxation|dispatch|hsn|hours|verification|standards|brand|balumuni|ratio|efficiency|frame|speed)$/i;
+  const stopWords = /^(page|tel|fax|email|web|ref|date|total|gst|taxation|dispatch|hsn|hours|verification|standards|brand|balumuni|ratio|efficiency|frame|speed|sl|no|sr|s\.no|mrp|price|rate|item|product|description|part|code|discount|terms|conditions)$/i;
+  const headerLineRegex = /^(sl\.?\s*no|sr\.?\s*no|part\s*(no|number|#)|item\s*(code|name)|product\s*name|description|mrp|price\s*list|page\s*\d+|--\s*\d+\s+of\s+\d+\s*--)/i;
 
+  const pushProduct = (part, name, price, specs = '') => {
+    const cleanPart = String(part || '').trim();
+    if (!cleanPart || cleanPart.length < 2 || cleanPart.length > 48 || stopWords.test(cleanPart)) return;
+    const key = cleanPart.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+
+    const mrpVal = Number(price) || 0;
+    const wholesale = mrpVal > 0 ? Math.round(mrpVal * (1 - standardDiscount / 100)) : 0;
+    products.push({
+      partNumber: cleanPart,
+      name: name || (brand && brand !== 'General' ? `${brand} ${cleanPart}` : cleanPart),
+      brand: brand || 'General',
+      categoryName: 'Extracted Industrial Catalog',
+      subcategoryName: `${brand && brand !== 'General' ? brand : 'Catalog'} Items`,
+      section: `${brand && brand !== 'General' ? brand : 'Catalog'} Items`,
+      dimensions: specs || `Extracted from ${originalName}`,
+      mrp: mrpVal,
+      discountPercentage: standardDiscount,
+      wholesalePrice: wholesale,
+      image: BRAND_DEFAULT_IMAGES[brand] || SECTION_IMAGES['bearing-timken'],
+      specifications: specs || `Manufacturer Part: ${cleanPart} • Extracted from ${originalName}`,
+      inStock: true,
+    });
+  };
+
+  // Pass 1: Structured multi-column / line-end price rows
   for (const line of lines) {
+    if (headerLineRegex.test(line)) continue;
+
+    // Split by tabs or 2+ spaces first (preserves table columns)
+    const cols = line.split(/\t+|\s{2,}/).map((c) => c.trim()).filter(Boolean);
+    if (cols.length >= 2) {
+      let priceVal = 0;
+      let priceColIdx = -1;
+      for (let i = cols.length - 1; i >= 1; i--) {
+        const cleaned = cols[i].replace(/^(?:INR|Rs\.?|₹)\s*/i, '').replace(/\s*\/-$/, '').replace(/,/g, '').trim();
+        if (/^\d+(?:\.\d{1,2})?$/.test(cleaned)) {
+          const n = parseFloat(cleaned);
+          if (n > 0 && n <= 10000000) {
+            priceVal = n;
+            priceColIdx = i;
+            break;
+          }
+        }
+      }
+
+      if (priceColIdx >= 1 && priceVal > 0) {
+        const startIdx = /^\d{1,4}[\.\)]?$/.test(cols[0]) && cols.length >= 3 ? 1 : 0;
+        const partToken = cols[startIdx];
+        const descCols = cols.slice(startIdx + 1, priceColIdx);
+        const descText = descCols.join(' • ');
+        const fullName = descText
+          ? `${brand && brand !== 'General' ? `${brand} ` : ''}${partToken} - ${descText}`.slice(0, 140)
+          : `${brand && brand !== 'General' ? `${brand} ` : ''}${partToken}`;
+        pushProduct(partToken, fullName, priceVal, descText);
+        continue;
+      }
+    }
+
+    // Single-line pattern: optional serial #, part code, optional middle text, trailing price
+    const lineMatch = line.match(
+      /^(?:\d{1,4}[\.\)]\s+)?([A-Z0-9][A-Z0-9\/\.\-\+]{1,28})(?:\s+(.+?))?\s+(?:INR|Rs\.?|₹)?\s*([\d,]+(?:\.\d{1,2})?)\s*(?:\/-)?$/i
+    );
+    if (lineMatch) {
+      const part = lineMatch[1].trim();
+      const midDesc = (lineMatch[2] || '').trim();
+      const price = parseFloat(lineMatch[3].replace(/,/g, ''));
+      if (price > 0 && !/^\d+$/.test(part)) {
+        const fullName = midDesc
+          ? `${brand && brand !== 'General' ? `${brand} ` : ''}${part} - ${midDesc}`.slice(0, 140)
+          : `${brand && brand !== 'General' ? `${brand} ` : ''}${part} Industrial Component`;
+        pushProduct(part, fullName, price, midDesc);
+        continue;
+      }
+    }
+
+    // Inline multi-pair pattern (e.g. two columns on one PDF line)
+    const rowRegex = /\b([A-Z0-9\/\.\-]+(?:[\s\-][A-Z0-9\/\.\-]+)?)\s+(?:INR|Rs\.?|₹)?\s*([\d,]+(?:\.\d{2})?)\b/gi;
     let match;
     while ((match = rowRegex.exec(line)) !== null) {
       const part = match[1].trim();
       const price = parseFloat(match[2].replace(/,/g, ''));
-      if (
-        part &&
-        price > 0 &&
-        part.length >= 2 &&
-        part.length <= 32 &&
-        !seen.has(part) &&
-        !stopWords.test(part)
-      ) {
-        seen.add(part);
-        products.push({
-          partNumber: part,
-          name: `${brand} ${part} Industrial Component`,
-          brand,
-          categoryName: 'Extracted Industrial Catalog',
-          subcategoryName: `${brand} Catalog Items`,
-          section: 'Industrial Component',
-          dimensions: `Extracted from ${originalName}`,
-          mrp: price,
-          discountPercentage: standardDiscount,
-          wholesalePrice: Math.round(price * (1 - standardDiscount / 100)),
-          image: BRAND_DEFAULT_IMAGES[brand] || SECTION_IMAGES['bearing-timken'],
-          specifications: `Manufacturer Part: ${part} • Extracted from ${originalName}`,
-          inStock: true,
-        });
+      if (part && price > 0) {
+        pushProduct(part, `${brand && brand !== 'General' ? `${brand} ` : ''}${part} Industrial Component`, price);
+      }
+    }
+  }
+
+  // Pass 2: If no priced rows matched at all (e.g., technical specification / non-MRP PDF), extract catalog item lines
+  if (products.length === 0) {
+    for (const line of lines) {
+      if (headerLineRegex.test(line) || line.length < 4 || line.length > 160) continue;
+      if (/^(note|terms|conditions|copyright|all rights|address|phone|email|http|www\.|gstin|cin)/i.test(line)) continue;
+      const tokens = line.split(/\s+/);
+      const first = tokens[0];
+      if (/[A-Z0-9]/i.test(first) && tokens.length >= 1 && !stopWords.test(first)) {
+        const part = first.length >= 2 && /[0-9]/.test(first) ? first : `ITEM-${products.length + 1}`;
+        pushProduct(part, line.slice(0, 140), 0, line);
+        if (products.length >= 500) break;
       }
     }
   }

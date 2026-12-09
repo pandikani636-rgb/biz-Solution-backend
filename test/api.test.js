@@ -134,11 +134,41 @@ describe('Backend API Endpoints', () => {
     assert.strictEqual(adminRes.body.success, false);
   });
 
-  it('GET /api/v1/pdf-catalog?brand=NonExistentBrand should return 0 products without fallback', async () => {
+  it('GET /api/v1/pdf-catalog?brand=NonExistentBrand should return 0 products and pdfFound=false', async () => {
     const res = await request(app).get('/api/v1/pdf-catalog?brand=NonExistentBrand999');
     assert.strictEqual(res.status, 200);
     assert.strictEqual(res.body.success, true);
     assert.strictEqual(res.body.data.totalProducts, 0);
+    assert.strictEqual(res.body.data.pdfFound, false);
     assert.deepStrictEqual(res.body.data.categories, []);
+  });
+
+  it('GET /api/v1/pdf-catalog?category=non-existent-category should return pdfFound=false', async () => {
+    const res = await request(app).get('/api/v1/pdf-catalog?category=non-existent-category-xyz');
+    assert.strictEqual(res.status, 200);
+    assert.strictEqual(res.body.success, true);
+    assert.strictEqual(res.body.data.pdfFound, false);
+    assert.strictEqual(res.body.data.totalProducts, 0);
+    assert.deepStrictEqual(res.body.data.categories, []);
+  });
+
+  it('GET /api/v1/pdf-catalog supports full pagination and per-catalog full product loading', async () => {
+    const res = await request(app).get('/api/v1/pdf-catalog?page=1&limit=100');
+    assert.strictEqual(res.status, 200);
+    assert.strictEqual(res.body.success, true);
+    const catalogs = res.body.data.catalogs || [];
+    if (catalogs.length > 0) {
+      assert.strictEqual(res.body.data.pdfFound, true);
+      assert.ok(res.body.data.pagination);
+      assert.ok(res.body.data.returnedProducts <= 100);
+      const targetCatalog =
+        catalogs.find((c) => (c.totalProducts || 0) > 80 && (c.totalProducts || 0) < 2000) ||
+        catalogs.find((c) => (c.totalProducts || 0) > 0) ||
+        catalogs[0];
+      const catRes = await request(app).get(`/api/v1/pdf-catalog?catalogId=${targetCatalog._id}`);
+      assert.strictEqual(catRes.status, 200);
+      assert.strictEqual(catRes.body.data.pdfFound, true);
+      assert.strictEqual(catRes.body.data.returnedProducts, catRes.body.data.totalProducts);
+    }
   });
 });
