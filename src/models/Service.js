@@ -89,7 +89,7 @@ const serviceSchema = new mongoose.Schema(
     },
     brand: {
       type: String,
-      enum: ['PIX', 'NBC', 'HCH', 'Fenner', 'Timken', 'SKF', 'General', 'Other'],
+      trim: true,
       default: 'General',
       index: true,
     },
@@ -101,7 +101,7 @@ const serviceSchema = new mongoose.Schema(
     },
     section: {
       type: String,
-      enum: ['Bearing', 'Belt', 'Bush Pulley', 'General'],
+      trim: true,
       default: 'General',
       index: true,
     },
