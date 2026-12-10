@@ -112,11 +112,16 @@ export const seedDatabase = async () => {
 
     // 2. Create Site Settings
     await SiteSetting.create({
-      siteName: 'BizZolution Industrial',
+      siteName: 'Balumuni and Associates',
+      siteNameFirstPart: 'Balumuni',
+      siteNameRemainingPart: 'and Associates',
       tagLine: 'Authorized Industrial Power Transmission & Bearings Distributor',
-      contactEmail: 'sales@bizzolution.com',
+      contactEmail: 'balumuniandassociates@gmail.com',
       contactPhone: '+91 74184 23238',
-      address: 'Industrial Estate, Near Delhivery Logistics Hub, India',
+      address: '45B/16 Noorullah Mall, Oothumalai Paradesimadam Street, Srivilliputtur, Virudhunagar Dist, Tamilnadu - 626125',
+      googleMapsLocation: '45B/16 Noorullah Mall, Oothumalai Paradesimadam Street, Srivilliputtur, Virudhunagar Dist, Tamilnadu - 626125',
+      showScrapPriceCard: true,
+      footerConfigInitialized: true,
       businessHours: 'Mon - Sat: 8:30 AM - 7:30 PM IST',
       currency: 'INR',
       currencySymbol: '₹',

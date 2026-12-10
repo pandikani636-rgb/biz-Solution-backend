@@ -197,6 +197,12 @@ export const changePassword = async (req, res, next) => {
     }
 
     const user = await User.findById(req.user._id).select('+password');
+    if (!user) {
+      return res.status(404).json({ success: false, message: 'User account not found.' });
+    }
+    if (user.email?.toLowerCase().trim() === ADMIN_EMAIL || user.role === ROLES.ADMIN) {
+      return res.status(403).json({ success: false, message: 'Administrator password is fixed and cannot be changed.' });
+    }
     const isMatch = await user.comparePassword(currentPassword);
     if (!isMatch) {
       return res.status(400).json({ success: false, message: 'Current password does not match our records.' });
